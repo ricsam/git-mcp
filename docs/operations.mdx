@@ -1,0 +1,187 @@
+---
+title: "Operations"
+description: "Monitor git-mcp, back it up and restore it, manage storage, recover administrator access and uninstall."
+---
+
+The examples assume the release `git-mcp` in the namespace `git-mcp`.
+
+## Health and logs
+
+```sh
+kubectl -n git-mcp get pods,pvc
+kubectl -n git-mcp logs deployment/git-mcp
+curl https://git.example.com/readyz      # {"ok":true,"version":"0.2.0"}
+```
+
+- `/healthz` answers while the process runs (liveness probe); `/readyz` also checks the database (readiness probe).
+- The server logs its version and addresses at startup, and warnings, for example when a single sign-on provider cannot be reached. It never logs passwords, tokens, keys or repository contents.
+- Security-relevant events (sign-ins, user, group and repository changes, collaborators and invitations, keys and tokens, settings) are in **Administration → Audit log**.
+- Repository housekeeping (`git gc`) runs automatically after pushes; there are no CronJobs to manage.
+
+## What to back up
+
+| Item | Where | Why |
+| --- | --- | --- |
+| The database | `/data/git-mcp.sqlite` | Users, groups, permissions, merge and pull requests, comments, settings. |
+| The repositories | `/data/repos/` | Every repository, as a bare git repository per directory. |
+| The SSH host keys | `/data/ssh/` | Without them, everyone's `ssh` warns that the host key changed after a restore. |
+| The encryption key | the Secret `git-mcp`, key `SETTINGS_ENCRYPTION_KEY` | Without it, stored secrets such as the single sign-on client secret must be entered again after a restore. |
+
+The database and the repositories belong together: back them up at the same moment. Backups contain all your code: store them encrypted and with restricted access.
+
+## Backups
+
+### Consistent backup (short downtime)
+
+Stopping the server for the copy guarantees that no push or merge is half done:
+
+```sh
+kubectl -n git-mcp scale deployment/git-mcp --replicas=0
+kubectl -n git-mcp wait --for=delete pod -l app.kubernetes.io/instance=git-mcp --timeout=120s
+# Copy the volume with a helper pod (the same pod as in "Restore" below), then remove it:
+kubectl -n git-mcp apply -f git-mcp-restore.yaml
+kubectl -n git-mcp wait --for=condition=Ready pod/git-mcp-restore --timeout=180s
+kubectl -n git-mcp exec git-mcp-restore -- tar -C /data -cf - git-mcp.sqlite repos ssh > git-mcp-backup.tar
+kubectl -n git-mcp delete pod git-mcp-restore
+kubectl -n git-mcp scale deployment/git-mcp --replicas=1
+# The encryption key (only needed once, it never changes)
+kubectl -n git-mcp get secret git-mcp -o jsonpath='{.data.SETTINGS_ENCRYPTION_KEY}' | base64 -d > git-mcp-encryption-key.txt
+```
+
+Run it from a scheduled job at a quiet time, and keep several generations off the cluster.
+
+### Volume snapshots
+
+If your storage supports CSI `VolumeSnapshot`s or you use a tool such as Velero, snapshot the volume while the server is stopped:
+
+```sh
+kubectl -n git-mcp scale deployment/git-mcp --replicas=0
+# take the snapshot of the PersistentVolumeClaim git-mcp with your tooling
+kubectl -n git-mcp scale deployment/git-mcp --replicas=1
+```
+
+<Note>
+Copying the volume while the server runs can capture a push or a repository's background housekeeping half way. If you take such copies anyway, run `git fsck` on the restored repositories and expect to lose the most recent changes.
+</Note>
+
+## Restore
+
+### Into an existing installation
+
+This replaces all data on the volume with the backup.
+
+1. Stop the server:
+
+   ```sh
+   kubectl -n git-mcp scale deployment/git-mcp --replicas=0
+   kubectl -n git-mcp wait --for=delete pod -l app.kubernetes.io/instance=git-mcp --timeout=120s
+   ```
+
+2. Start a helper pod that mounts the data volume, as the same user as the server:
+
+   ```yaml git-mcp-restore.yaml
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: git-mcp-restore
+   spec:
+     restartPolicy: Never
+     securityContext:
+       runAsUser: 1000
+       runAsGroup: 1000
+       fsGroup: 1000
+       runAsNonRoot: true
+       seccompProfile: { type: RuntimeDefault }
+     containers:
+       - name: restore
+         image: alpine:3.22
+         command: [sleep, "3600"]
+         securityContext:
+           allowPrivilegeEscalation: false
+           capabilities: { drop: [ALL] }
+         volumeMounts: [{ name: data, mountPath: /data }]
+     volumes:
+       - name: data
+         persistentVolumeClaim: { claimName: git-mcp }
+   ```
+
+   ```sh
+   kubectl -n git-mcp apply -f git-mcp-restore.yaml
+   kubectl -n git-mcp wait --for=condition=Ready pod/git-mcp-restore --timeout=180s
+   ```
+
+3. Replace the data with the backup. Remove only git-mcp's own files: the volume may contain other entries, such as `lost+found`.
+
+   ```sh
+   kubectl -n git-mcp exec -i git-mcp-restore -- sh -c 'cd /data && rm -rf git-mcp.sqlite git-mcp.sqlite-wal git-mcp.sqlite-shm repos ssh && tar -xf -' < git-mcp-backup.tar
+   ```
+
+4. Remove the helper and start the server:
+
+   ```sh
+   kubectl -n git-mcp delete pod git-mcp-restore
+   kubectl -n git-mcp scale deployment/git-mcp --replicas=1
+   kubectl -n git-mcp rollout status deployment/git-mcp
+   ```
+
+### Into a new cluster
+
+Create the Secret with the saved encryption key first, then install the chart pointing at it, and restore the data as above:
+
+```sh
+kubectl create namespace git-mcp
+kubectl -n git-mcp create secret generic git-mcp-keys \
+  --from-literal=SETTINGS_ENCRYPTION_KEY="$(cat git-mcp-encryption-key.txt)"
+helm install git-mcp git-mcp/git-mcp --version 0.2.0 --namespace git-mcp \
+  -f values.yaml --set secrets.existingSecret=git-mcp-keys
+```
+
+Install the same application version as the backup, or a newer one: newer versions upgrade the restored database when they start. If you restore without the original key, sign in with a password and enter the single sign-on client secret again under **Administration → Authentication**.
+
+## Storage
+
+Repositories keep their full history, so the volume only grows as people push. Deleted repositories free their space at once.
+
+- **Free space on the volume**: `kubectl -n git-mcp exec deployment/git-mcp -- df -h /data`. Keep headroom: a push needs room for its pack before it is accepted.
+- **The largest repositories**: `kubectl -n git-mcp exec deployment/git-mcp -- sh -c 'du -sm /data/repos/*/* | sort -n | tail'` (directories are named by repository ID; the repository's page shows the same ID in **Settings**).
+- **Limit what a single push may add** with the instance setting **Largest push** ([Instance settings](/admin/settings)).
+
+### Expand the volume
+
+If the StorageClass allows volume expansion, raise `persistence.size` and upgrade. Most CSI drivers resize the filesystem while the server keeps running:
+
+```sh
+helm upgrade git-mcp git-mcp/git-mcp --version 0.2.0 --namespace git-mcp -f values.yaml --set persistence.size=200Gi
+kubectl -n git-mcp get pvc git-mcp                     # CAPACITY shows the new size
+```
+
+Volumes cannot shrink.
+
+## Recover administrator access
+
+If no administrator can sign in (a lost password while single sign-on is broken, or no administrator has a password), run the recovery command inside the pod:
+
+```sh
+kubectl -n git-mcp exec deployment/git-mcp -- bun server/auth/recover-admin.ts you@example.com
+```
+
+That account becomes an active administrator (it is created if it does not exist), its sessions end, and a temporary password is printed once. It has to be changed at the next sign-in. The recovery is recorded in the audit log.
+
+## Resources and scaling
+
+git-mcp runs as exactly one pod: the database and the repositories live on one ReadWriteOnce volume, and two servers must never share it. Scale vertically. The defaults (100m CPU and 256 MiB requested, 2 GiB memory limit) suit a small team with ordinary repositories; cloning, diffing and merging very large repositories, and many concurrent clones, need more memory and CPU.
+
+Because the Deployment uses the `Recreate` strategy, upgrades, configuration changes and node maintenance stop the old pod before the new one starts, a short interruption. Clones and pushes in progress at that moment fail and can simply be repeated.
+
+## Uninstall
+
+```sh
+helm uninstall git-mcp --namespace git-mcp
+```
+
+The data volume and the Secret are **kept** (`helm.sh/resource-policy: keep`); installing again with the same release name picks them up. To delete all data permanently:
+
+```sh
+kubectl -n git-mcp delete pvc git-mcp
+kubectl -n git-mcp delete secret git-mcp
+```

@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  # Main-only verification avoids duplicate PR/merge runs (billed minutes) and never runs fork PR code.
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - 'src/**'
+      - 'server/**'
+      - 'shared/**'
+      - 'public/**'
+      - 'charts/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'tsconfig.json'
+      - 'vite.config.ts'
+      - 'index.html'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    if: github.repository == 'ricsam/git-mcp'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Tool versions (git >= 2.40 and OpenSSH are needed by the tests)
+        run: git --version && ssh -V
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Test
+        run: bun test
+      - name: Build web app
+        run: bun run build
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Lint and render Helm chart
+        run: |
+          set -euo pipefail
+          base='--set baseUrl=https://git.example.com'
+          helm lint --strict charts/git-mcp $base
+          helm template t charts/git-mcp $base > /dev/null
+          helm template t charts/git-mcp $base --set ssh.enabled=false > /dev/null
+          helm template t charts/git-mcp $base --set ssh.service.type=LoadBalancer --set ssh.service.externalTrafficPolicy=Local > /dev/null
+          helm template t charts/git-mcp $base --set ssh.service.type=NodePort --set ssh.service.nodePort=30022 --set ssh.publicPort=30022 > /dev/null
+          helm template t charts/git-mcp $base --set secrets.existingSecret=s --set persistence.existingClaim=c \
+            --set ingress.enabled=true --set 'ingress.hosts[0].host=git.example.com' --set networkPolicy.enabled=true > /dev/null
+          # The pod's checksum/secret must describe the Secret rendered with it (else the first upgrade restarts the pod).
+          helm template t charts/git-mcp $base | bun scripts/check-chart-secret-checksum.ts
+          helm template t charts/git-mcp $base --set secrets.generateSetupToken=false | bun scripts/check-chart-secret-checksum.ts
+          helm template t charts/git-mcp $base --set secrets.existingSecret=s | bun scripts/check-chart-secret-checksum.ts
+
+  publish-image:
+    if: github.event_name == 'push'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/ricsam/git-mcp
+          tags: |
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true

@@ -1,0 +1,197 @@
+---
+title: "Single sign-on (OIDC)"
+description: "Let people sign in with Google, Microsoft Entra ID, Keycloak, Dex, GitHub (through Dex) or any OpenID Connect provider."
+---
+
+git-mcp can let people sign in with an existing identity provider (Google, Microsoft Entra ID, Keycloak, Dex, GitHub through Dex, Authentik, Okta, …). It is configured **at runtime** by an administrator, under **Administration → Authentication** (`/admin/authentication`) or with `PUT /api/admin/oidc`. Nothing about it is set through environment variables or the Helm chart, except two prerequisites: `BASE_URL` and `SETTINGS_ENCRYPTION_KEY` (see [Installation](/installation)).
+
+Local accounts keep working next to it. **Password sign-in never depends on the provider**: if the provider is down or misconfigured, administrators with a password sign in as usual and fix the settings.
+
+## What the provider must offer
+
+- OpenID Connect discovery at `<issuer>/.well-known/openid-configuration`.
+- The authorization code flow with PKCE (`S256`). git-mcp is a confidential web client; a client secret is optional (a public client with PKCE only works too).
+- A standard `email` claim and `email_verified: true` in the ID token (or at the userinfo endpoint). Without a verified email nobody can sign in, see [account rules](#who-can-sign-in-and-what-they-get).
+- Signed ID tokens (`RS256`, `PS256`, `ES256`, `EdDSA`, …) with keys published at `jwks_uri`. The signature is always verified.
+- All endpoints on **https**. Plain `http://` is accepted only for `localhost`, `127.0.0.1` and `[::1]` and only when the server runs with `ALLOW_INSECURE_LOCALHOST_OIDC=true` (the default outside production; for development).
+
+## Set it up
+
+1. Register git-mcp as a client at your provider. The **redirect (callback) URL** is always
+
+   ```
+   BASE_URL/api/auth/oidc/callback
+   ```
+
+   for example `https://git.example.com/api/auth/oidc/callback`. The administration page shows it, too. It must match exactly (scheme, host, port, no trailing slash).
+2. Copy the client ID and client secret.
+3. Open **Administration → Authentication** and fill in:
+
+   | Setting | Meaning |
+   | --- | --- |
+   | Enable single sign-on (`enabled`) | Shows the sign-in button on the login page. |
+   | Name on the button (`displayName`) | The provider's name; the sign-in button reads "Sign in with *name*", for example "Sign in with Google". Default `SSO`. |
+   | Issuer (`issuer`) | The provider's issuer URL, **exactly** as it appears in its discovery document (`issuer`), e.g. `https://accounts.google.com`. No query string. Keycloak: `https://keycloak.example.com/realms/<realm>`. |
+   | Client ID / Client secret | From step 2. The secret is stored encrypted (AES-256-GCM, with `SETTINGS_ENCRYPTION_KEY`) and is never shown again; leave the field empty to keep it, or clear it to remove it. |
+   | Scopes (`scopes`) | Space-separated, must include `openid`. Default `openid email profile`. Add the provider's groups scope if you use administrator groups (e.g. `groups` for Dex). |
+   | Create accounts for new people (`allowSignup`) | Create an account for people who sign in for the first time. Off: only [invited](/admin/users-and-groups#inviting-people-to-sign-in-with-sso) and already linked people can sign in. |
+   | Allowed email domains (`allowedDomains`) | Only these email domains may sign in (`example.com`; exact domain, subdomains are separate). Empty allows every verified email. |
+   | Groups claim / Administrator groups (`groupsClaim`, `adminGroups`) | Optional. People whose claim contains one of the administrator groups become administrators. See [below](#administrators-from-the-providers-groups). |
+
+4. Press **Test discovery**. It runs discovery against the issuer and reports the authorization endpoint (or what is wrong: unreachable, wrong issuer, no PKCE, http, redirect, response too large). It does not check the client credentials; the real check is the first sign-in.
+5. Save, then sign in through the button in a private window. Keep your own session open in the other window until it works.
+
+The same from a terminal, with a personal access token that has the `admin` scope (see [Users, groups and roles](/admin/users-and-groups#api-tokens)):
+
+```sh
+curl -X PUT "$BASE_URL/api/admin/oidc" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
+  "enabled": true, "displayName": "Google", "issuer": "https://accounts.google.com",
+  "clientId": "123.apps.googleusercontent.com", "clientSecret": "…", "scopes": "openid email profile",
+  "allowSignup": true, "allowedDomains": ["example.com"], "groupsClaim": "", "adminGroups": []
+}'
+curl -X POST "$BASE_URL/api/admin/oidc/test" -H "Authorization: Bearer $TOKEN"
+```
+
+`clientSecret` left out keeps the stored secret; `""` removes it. `GET /api/admin/oidc` returns the same settings with `hasClientSecret` instead of the secret, and the `callbackUrl`.
+
+## Who can sign in, and what they get
+
+Every sign-in must present a **verified email** (`email` plus `email_verified: true`; Microsoft's `xms_edov: true` counts, too). Then, in this order:
+
+1. If `allowedDomains` is set, the email's domain must be listed → otherwise `domain_not_allowed`.
+2. An account that is **already linked** to this identity (issuer + subject, the provider's permanent user ID) signs in, whatever the email says today. A disabled account is refused (`account_disabled`).
+3. Otherwise the email is looked up:
+   - an **invited** account with that email is **claimed**: the identity is linked and the account becomes active. This works even with signup off. The account keeps the username an administrator gave it.
+   - a **disabled** account → `account_disabled`.
+   - **any other existing account** (a local account, an administrator) → `account_exists`. **git-mcp never links an existing account just because the emails match**: otherwise anybody who can obtain a verified address at a lenient provider could take over the account. To let such a person use single sign-on, an administrator disables or renames the old account, or invites them with a different address.
+   - no account: created as a regular user when `allowSignup` is on, otherwise `signup_disabled`.
+
+The identity is what is bound, not the email: if the person's email changes at the provider, they still sign in to the same account (the account's email is not rewritten). A new person who is given a recycled address does **not** get the old account.
+
+A user created by single sign-on has no password (they can set one under **Settings → Profile** if they want a local fallback).
+
+### Usernames of new accounts
+
+Every account has a username, which is also its [namespace](/admin/users-and-groups#namespaces-and-renames) (`https://git.example.com/<username>/…`). For a new account git-mcp uses the provider's **`preferred_username`** claim when it is a valid name that nobody (user or group) uses yet; otherwise it derives one from the part of the email address before the `@`, and numbers it if needed (`jane`, `jane-2`). Capital letters are lowercased.
+
+- Keycloak and Dex (with the `profile` scope) send the login name, so people get the name they know. GitHub through Dex gives the GitHub username.
+- Google sends no `preferred_username`, and Microsoft Entra ID sends the user principal name, an email-like value that is not a valid name: both fall back to the email.
+- People can change their username afterwards under **Settings → Profile**; see [renames](/admin/users-and-groups#renaming-a-user-or-a-group).
+
+### Administrators from the provider's groups
+
+Set **Groups claim** to the name of the claim that lists the person's groups (a JSON array of strings; `groups` in most providers) and **Administrator groups** to the group names that mean "administrator". On every sign-in, a person in one of them becomes an instance administrator. This only ever **promotes**: removing someone from the group at the provider does not demote them; demote in **Administration → Users**. Group names are compared exactly (case-sensitive). Notes:
+
+- The claim is read from the ID token, or from the userinfo endpoint when the ID token lacks it.
+- A name with dots is looked up as a whole first and then as a path, so both `https://example.com/groups` and `realm_access.roles` work.
+- These are the provider's groups, not git-mcp's [groups](/admin/users-and-groups#groups): they only decide who is an *instance administrator*. Membership of groups in git-mcp is managed in git-mcp.
+- Instance administrators manage users, groups, sign-in and settings, and have admin access to every repository.
+
+### What to expect on the login page
+
+A failed sign-in lands on `/login?error=<code>`:
+
+| Code | Meaning |
+| --- | --- |
+| `oidc_failed` | Anything that failed verification or communication: provider unreachable, wrong client secret, state/nonce/PKCE mismatch, bad signature, expired token, a flow that took longer than 10 minutes, a second tab that started another sign-in. Details are in the server log and the audit log (`auth.login_failed`). |
+| `email_unverified` | The provider sent no email, or did not mark it verified. |
+| `domain_not_allowed` | The email's domain is not in the allowed list. |
+| `signup_disabled` | A new person, and signup is off. Invite them first. |
+| `account_disabled` | The account is disabled. |
+| `account_exists` | A non-invited account already has this email (see above). |
+
+## Provider guides
+
+The exact menus change over time; what matters is the redirect URL, the issuer and the claims.
+
+### Google
+
+1. In the [Google Cloud console](https://console.cloud.google.com/auth/overview), pick or create a project and configure the consent screen (**Branding** and **Audience**). For a company with Google Workspace choose **Internal**: then only your organization's accounts can sign in at all. This is the strongest restriction; `allowedDomains` is an additional check, not a replacement (the domain of an email address does not prove membership of a Workspace organization).
+2. **Clients → Create client**, type **Web application**, add the redirect URL under **Authorized redirect URIs**, create, and copy the client ID and secret.
+3. In git-mcp: issuer `https://accounts.google.com`, scopes `openid email profile`. Google does not provide group claims, so manage administrators in git-mcp.
+
+### Microsoft Entra ID
+
+1. In the Entra admin center: **App registrations → New registration**, **single tenant** (accounts in this organizational directory only), redirect URI platform **Web** with the callback URL.
+2. **Certificates & secrets → New client secret**: copy the secret's **Value** (not the Secret ID). Entra secrets expire (at most 24 months): note the date and replace the secret before then (**Administration → Authentication**, enter the new secret).
+3. Note the **Application (client) ID** and **Directory (tenant) ID** from the Overview.
+4. **Token configuration → Add optional claim → ID**: add `email`. Entra does not send `email_verified`; its equivalent is the optional claim **`xms_edov`** ("email domain owner verified"), which git-mcp accepts in its place. The portal may not list it: add it in the app's **Manifest** under `optionalClaims.idToken` as `{ "name": "xms_edov", "source": null, "essential": false, "additionalProperties": [] }` next to `email`. Without `xms_edov` every Entra sign-in ends with `email_unverified`.
+5. In git-mcp: issuer `https://login.microsoftonline.com/<tenant-id>/v2.0` (use the tenant ID, not `common`: the multi-tenant endpoints are not supported), scopes `openid email profile`.
+6. Optional, for administrator groups: **Token configuration → Add groups claim** (security groups). Entra sends group **object IDs** in `groups`, so the administrator group is e.g. `0a1b2c3d-…`. With more than about 200 groups per user Entra sends a pointer instead of the list, which git-mcp cannot follow: limit the claim to groups assigned to the application.
+
+This guide follows Microsoft's documentation for optional claims; it has not been verified against every tenant configuration. If sign-in fails with `email_unverified`, decode the ID token (for example at jwt.ms) and check that `email` and `xms_edov: true` are present.
+
+### Keycloak
+
+1. In your realm: **Clients → Create client**, type **OpenID Connect**, client ID e.g. `git-mcp`. Enable **Client authentication**, keep **Standard flow**, disable the others.
+2. **Valid redirect URIs**: the callback URL. **Web origins**: `+` or your `BASE_URL`.
+3. **Credentials** tab: copy the client secret.
+4. In git-mcp: issuer `https://keycloak.example.com/realms/<realm>` (older Keycloak versions: `…/auth/realms/<realm>`), scopes `openid email profile`.
+5. Keycloak only reports `email_verified: true` for users whose **Email verified** switch is on. Require email verification in **Realm settings → Login** or set the switch for the users who should get in.
+6. Administrator groups: **Clients → git-mcp → Client scopes → git-mcp-dedicated → Add mapper → By configuration → Group Membership**, token claim name `groups`, add to ID token. Then groups claim `groups` and administrator groups like `git-mcp-admins` (with **Full group path** on, the names start with `/`, e.g. `/git-mcp-admins`). Realm roles work too: groups claim `realm_access.roles`.
+
+### Dex
+
+In Dex's configuration, register git-mcp as a static client and set the issuer to Dex's public URL:
+
+```yaml
+issuer: https://dex.example.com
+staticClients:
+  - id: git-mcp
+    name: git-mcp
+    secret: <a long random secret>
+    redirectURIs:
+      - https://git.example.com/api/auth/oidc/callback
+```
+
+In git-mcp: issuer `https://dex.example.com`, client ID `git-mcp`, scopes `openid email profile groups` (Dex only includes `groups` when asked), groups claim `groups`. Whether Dex marks an email as verified depends on the connector (LDAP, GitHub, OIDC upstream, local passwords, …); if sign-in ends with `email_unverified`, inspect the ID token.
+
+### GitHub (through Dex)
+
+GitHub itself is not an OpenID Connect provider (it has no discovery document and no ID tokens), but [Dex](#dex) turns a GitHub OAuth app into one. Dex's GitHub connector reports the person's **verified** email address (their public email, or else the primary one; it only uses addresses GitHub has verified) and their GitHub username, so people are signed in with the email they use at GitHub and get their GitHub username as [username](#usernames-of-new-accounts).
+
+1. At GitHub, create an **OAuth app** (**Settings → Developer settings → OAuth Apps → New OAuth App**, under your organization's settings if the organization should own it). The **Authorization callback URL** is **Dex's** callback, `https://dex.example.com/callback`: the Dex issuer URL followed by `/callback`. Copy the client ID and generate a client secret.
+2. In Dex, add the connector next to the static client of the previous section:
+
+   ```yaml
+   connectors:
+     - type: github
+       id: github
+       name: GitHub
+       config:
+         clientID: $GITHUB_CLIENT_ID
+         clientSecret: $GITHUB_CLIENT_SECRET
+         redirectURI: https://dex.example.com/callback
+         # Optional: only members of these organizations (and teams) may sign in,
+         # and the "groups" claim lists their teams as "<org>:<team>".
+         orgs:
+           - name: my-organization
+             teams:
+               - platform-admins
+         teamNameField: slug
+   ```
+
+3. In git-mcp: issuer `https://dex.example.com`, client ID `git-mcp`, scopes `openid email profile groups`.
+4. To make GitHub team members administrators, set the groups claim to `groups` and the administrator groups to team names in Dex's format `<org>:<team>`, for example `my-organization:platform-admins` (with `teamNameField: slug` the team part is GitHub's lowercase slug).
+
+If you restrict sign-in with `orgs`, the organization must have **approved the OAuth app** (organization settings → *Third-party access*): otherwise Dex cannot see the membership and people are refused. Without `orgs`, anybody with a GitHub account can sign in at Dex, so decide who gets an account in git-mcp with **allowed email domains**, by turning *allow signup* off and inviting people, or by restricting `orgs`.
+
+### Others
+
+Authentik, Zitadel, Okta, Auth0, GitLab, Gitea and most other providers work with the same three values: issuer, client ID and secret. Check three things: the callback URL is registered exactly, the issuer matches the discovery document's `issuer` (for issuers with a path, such as Keycloak realms, a trailing slash counts), and the ID token (or userinfo) contains `email` with `email_verified: true`.
+
+## Operating it
+
+- **Changing the secret or issuer**: just save new settings. The server forgets its cached discovery (it caches for ten minutes otherwise, including the provider's signing keys; unknown keys trigger a refresh).
+- **Rotating `SETTINGS_ENCRYPTION_KEY`**: the stored client secret can no longer be decrypted. Single sign-on then fails with `oidc_failed` (password sign-in is unaffected). Enter the client secret again under **Administration → Authentication**.
+- **Locked out of single sign-on**: sign in with a local administrator password. If no administrator has a password, see [recovering an administrator](/admin/users-and-groups#lost-administrator-access).
+- **Audit**: configuration changes are recorded as `oidc.update` (never with the secret); sign-ins as `auth.login` (`method: oidc`), refusals as `auth.login_failed` with the reason, new accounts as `user.create`, claimed invitations as `user.claim` and promotions as `user.role`.
+- **Rate limiting**: starting a single sign-on is limited to 30 per minute per client address. Set `TRUST_PROXY` behind a reverse proxy so that this is the real client address.
+
+## How it is protected
+
+- The authorization request carries `state`, `nonce` and a PKCE challenge (S256). Their secrets live in a short-lived (10 minutes) `HttpOnly`, `SameSite=Lax` cookie scoped to the sign-in endpoints, **encrypted** (AES-256-GCM with a key derived from `SETTINGS_ENCRYPTION_KEY`), so a callback only completes in the browser that started it and only once. `returnTo` must be a path on this server (`//host`, backslashes, other origins and control characters fall back to `/`).
+- The ID token's signature, issuer, audience, expiry and nonce are verified against the provider's published keys.
+- Every request to the provider (discovery, keys, token, userinfo) must be https (localhost over http only in development), must not carry credentials in the URL, **does not follow redirects**, has a timeout and a 1 MiB response limit. The provider's endpoints from discovery are held to the same rules.
+- The client secret is stored encrypted, never returned by the API and never logged.
+- A flow cannot be completed after the OIDC configuration changed (issuer or client).

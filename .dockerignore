@@ -1,0 +1,30 @@
+# Source control and automation metadata
+.git
+.github
+charts
+deploy
+docs
+internal-docs
+
+# Dependencies and build/test output
+node_modules
+dist
+coverage
+.local
+*.log
+
+# Local runtime state and secrets
+.env
+.env.*
+data
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.db-shm
+*.db-wal
+
+# Editor and OS files
+.DS_Store
+.vscode
+.idea

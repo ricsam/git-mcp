@@ -1,0 +1,35 @@
+# Example production values:
+#   helm repo add git-mcp https://git-mcp-charts.r5d.app
+#   helm upgrade --install git-mcp git-mcp/git-mcp --version 0.2.0 -n git-mcp --create-namespace -f values.yaml
+baseUrl: https://git.example.com
+# The image ghcr.io/ricsam/git-mcp is public; set imagePullSecrets only for a private mirror.
+persistence:
+  storageClass: standard
+  size: 50Gi
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    # Pushes over HTTPS are single large requests.
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+  hosts:
+    - host: git.example.com
+  tls:
+    - secretName: git-example-com-tls
+      hosts: [git.example.com]
+ssh:
+  enabled: true
+  # A load balancer on port 22 gives clone URLs like git@git-ssh.example.com:owner/repo.git
+  publicHost: git-ssh.example.com
+  service:
+    type: LoadBalancer
+    port: 22
+    externalTrafficPolicy: Local
+resources:
+  requests:
+    cpu: 200m
+    memory: 512Mi
+  limits:
+    memory: 4Gi

@@ -1,0 +1,155 @@
+---
+title: "Users, groups and roles"
+description: "Create accounts, invite people for single sign-on, organize groups, understand namespaces and renames, and recover administrator access."
+---
+
+Administration lives under **Administration** in the web app (`/admin`): **Users**, **Groups**, **Authentication**, **Instance settings** and **Audit log**. Everything here is also available through the HTTP API (`/api/admin/…`) with a [personal access token](#api-tokens) that has the `admin` scope.
+
+## Roles in one minute
+
+There are two kinds of roles. The **instance role** says what a person may do on the server itself:
+
+| Instance role | What it allows |
+| --- | --- |
+| **admin** | Manages users, groups, sign-in ([OIDC](/admin/oidc)), [instance settings](/admin/settings) and the audit log. Has **admin access to every repository**, private ones included, for moderation and recovery. |
+| **user** | A regular account: its own namespace, the groups it belongs to and the repositories it has been given access to. |
+
+Repositories and group memberships share **one ladder of roles**, from least to most: `read`, `write`, `maintain`, `admin`. Each role includes everything the ones before it allow.
+
+| Role | On a repository | In a group |
+| --- | --- | --- |
+| **read** | Browse, clone and fetch, fork (when allowed), comment and review, open pull requests from a fork. | Reads every repository in the group's namespace. |
+| **write** | Push branches and tags (subject to branch protection), open merge requests, merge (subject to protection), create tags, close other people's merge and pull requests. | Writes to every repository in the group's namespace. |
+| **maintain** | Repository settings, branch protection, move and delete tags, edit other people's merge and pull requests. | The same on every repository, and **creates repositories** in the group's namespace. |
+| **admin** | Collaborators, invitations, visibility, rename, transfer, archive and delete. | The same on every repository, and **manages the group**: its members and their roles, name, slug and description. |
+
+Visibility (private, internal, public), invitations to private repositories, collaborators and how the effective role on a repository is decided are described in [Repositories](/guides/repositories).
+
+## The first administrator
+
+A new server has no users. Open `BASE_URL/setup` and create the first account; it becomes an **instance administrator** and is signed in. When the server runs with a `SETUP_TOKEN` (the Helm chart generates one, see [Installation](/installation#claim-the-administrator-account)) the page also asks for that claim token, so that nobody who finds a fresh server on the network can claim it first. Setup works exactly once, even when two people submit at the same moment. Passwords have at least 10 characters, and wrong claim tokens are rate limited (10 per 15 minutes per client address).
+
+The setup form also asks for a **username** (the account's [namespace](#namespaces-and-renames)); it is derived from the email address when left empty.
+
+## Users
+
+**Administration → Users** lists everybody; search by name, username or email, and filter by status.
+
+### Statuses
+
+| Status | Meaning |
+| --- | --- |
+| `active` | Can sign in (password and/or single sign-on). |
+| `invited` | Pre-provisioned by an administrator, **cannot sign in yet**. The first single sign-on with the same *verified* email address claims the account and makes it active. Invited people already show up in pickers, so they can be added to groups ahead of time. |
+| `disabled` | Cannot sign in. Browser sessions end at once, personal tokens stop working and so does the access that AI agents and other OAuth clients hold on the person's behalf. Namespace, repositories and memberships stay; enabling the account again restores sign-in and personal tokens (OAuth clients ask for access again). |
+
+### Creating users
+
+- **With a password**: an active account. By default the person **must choose a new password** at the first sign-in, because you know the one you gave: until they do, their browser session can only open the "choose a new password" screen. Untick *Require a new password at first sign-in* to allow keeping it.
+- **Without a password** (*invite*): an `invited` account for single sign-on, see [below](#inviting-people-to-sign-in-with-sso).
+- Emails are unique, whatever their case. The **username** is optional and derived from the email address (`jane.doe@example.com` becomes `jane.doe`; if that is taken, `jane.doe-2`, and so on). Every user gets a [namespace](#namespaces-and-renames) of that name, where their personal repositories live.
+
+People sign in with their **email address or their username** and a password. Local sign-in keeps working when single sign-on is not configured or broken.
+
+### Changing users
+
+- **Role**: promote or demote between `admin` and `user`. The server refuses to leave **no active administrator** (HTTP 409), so make a second administrator first.
+- **Disable / enable**: you cannot disable yourself. Enabling an account that has neither a password nor a linked single sign-on identity turns it back into an invitation, because there would be no way for it to sign in.
+- **Username**: administrators can change a person's username; see [renames](#renaming-a-user-or-a-group) for what that does. People can change their own under **Settings → Profile**.
+- **Reset a password**: sets a new one (by default it has to be changed at the next sign-in), ends all of the person's browser sessions and turns an invitation into a regular account. Give the new password to the person over a trusted channel.
+- **Sign out everywhere**: ends every browser session of a person. Their personal tokens keep working; disable the account to stop those, too.
+- **Name**: people rename themselves under **Settings → Profile**.
+
+People can change their own password under **Settings → Profile** (they need the current one unless an administrator reset it; changing it signs out their other sessions).
+
+### Inviting people to sign in with SSO
+
+With [single sign-on](/admin/oidc) configured, an administrator can create `invited` accounts ahead of time, with a role and a username, and add them to groups. When the person first signs in through the provider with that email address (and the provider says the address is verified), the account is claimed: it keeps its name, username, role and group memberships and is linked to the provider's identity from then on. Invitations work whether or not *allow signup* is on. Without an invitation, *allow signup* decides whether strangers who can sign in at the provider get an account.
+
+Do not confuse these with **repository invitations**, which give an existing person a role on one private repository; those are managed on the repository, see [Repositories](/guides/repositories).
+
+### The directory
+
+Every signed-in user can search all **active and invited** users by name, username or email (to add someone to a group or a repository). If your organization must keep addresses private from other members, do not share an instance with them.
+
+### Lost administrator access
+
+Local passwords are the safety net when single sign-on is broken. If nobody can sign in as an administrator, run on the server (Kubernetes: `kubectl -n git-mcp exec deployment/git-mcp -- …`):
+
+```sh
+bun server/auth/recover-admin.ts you@example.com
+```
+
+It makes that email an active administrator (creating the account, with a username derived from the address, if needed), prints a random temporary password **once** and ends the account's sessions; the password must be replaced at the next sign-in. The command needs the server's environment (`DATA_DIR`, `BASE_URL`, `SETTINGS_ENCRYPTION_KEY`), which a shell inside the container has. The recovery is recorded in the audit log as `user.recover`. See also [Operations](/operations#recover-administrator-access).
+
+## Namespaces and renames
+
+Every user and every group owns a **namespace**: the first part of the address of its repositories, `https://git.example.com/<namespace>/<repository>`. A person's namespace is their **username**, a group's is its **slug**. Users and groups share the same namespace: a group cannot take the name of a user, and a user cannot take the name of a group (HTTP 409).
+
+A namespace name has 2 to 39 characters: lowercase letters and digits, with single dots, dashes or underscores *between* them (no leading, trailing or doubled separators). `alice`, `design-team` and `j.doe` are fine. Capital letters are accepted and lowercased. A few words are reserved because the application uses them itself (`admin`, `api`, `login`, `settings`, `explore`, `new`, `groups`, `mcp`, `oauth`, `ssh`, …), and a name that looks like an ID is refused.
+
+When an account or a group is created without a name, one is derived and made unique (`design-team`, `design-team-2`, …); reserved or too short names are adjusted (`admin@example.com` becomes `admin-user`).
+
+### Renaming a user or a group
+
+A person renames themselves under **Settings → Profile → Username**, a group admin or administrator renames a group under the group's **Settings** tab (the *URL* field), and administrators can rename users. The change is atomic and instant:
+
+- **Repository addresses change.** `https://git.example.com/<new>/<repository>.git` works at once, and `…/<old>/…` stops working, over HTTPS and SSH alike. There are **no redirects**, and the old name is free for anyone to take straight away. Tell collaborators to update their remotes (`git remote set-url origin <new url>`) and update CI jobs, deployment configuration and bookmarks.
+- **Nothing else moves.** The repositories themselves are untouched, so renaming never risks data; access, collaborators, SSH keys, deploy keys, tokens and merge requests are unaffected. A person who signs in with their username uses the new one afterwards.
+- It is recorded in the audit log (`user.handle`, `group.update`).
+
+## Groups
+
+A group has a name, a **slug** (its namespace, for example `design` in `https://git.example.com/design/website`) and a description. Repositories in the group's namespace belong to the group, not to any person.
+
+- **Who may create groups** is an instance setting: *everyone* (the default) or *administrators only*, under **Administration → Instance settings → Who can create groups**. The creator becomes the group's first admin.
+- **Members** have one role each (`read`, `write`, `maintain` or `admin`, see the [ladder](#roles-in-one-minute)), and **a member's role applies to every repository in the group's namespace**. Group admins and instance administrators add people (active or invited users), change roles and remove members. Anybody may **leave** a group.
+- **The last group admin** cannot be removed, demoted or leave, not even by an instance administrator, so that a group never ends up without someone who can manage it (HTTP 409). Make someone else an admin first.
+- **Seeing groups**: group pages are public, like namespaces: anybody can open a group, see its name and description, and the repositories in it that they may read. **Members are listed for signed-in people only.**
+- Repositories outside the group's namespace can be **shared with a group**: every member then gets the share's role on that repository (see [Repositories](/guides/repositories)).
+- **Deleting a group** needs a group admin or an instance administrator, and you must type the group's slug to confirm. It permanently deletes the group, its memberships and shares, **and every repository in its namespace**, with all branches, tags, merge and pull requests. Forks of those repositories in other namespaces stay, without a parent. There is no undo: restore from a [backup](/operations#backups).
+
+## API tokens
+
+- **Personal tokens** (**Settings → Access tokens**) are created in a signed-in browser session with a name, scopes and an expiry (1–365 days, or none). Scopes: `read`; `write` (which includes `read`); and `admin`, which only administrators can choose and which unlocks `/api/admin` for them. The secret (`gmp_…`) is shown **once**; only a hash is stored. A person can hold 100 active tokens, and a token cannot create further tokens.
+- A token is a **bearer token** for the API (`Authorization: Bearer gmp_…`) and the **password** for `git` over HTTPS (any user name). The `write` scope is needed to push. How to use it is explained in [Using git](/guides/git).
+- **Revoking**: **Settings → Access tokens** or `DELETE /api/me/tokens/<id>`. A token can always revoke itself. Disabling the user stops all of their tokens.
+- Tokens issued to AI agents and other clients through OAuth (the MCP consent screen) appear in the same list with the client's name, and under **Settings → Authorized apps**. Revoking one ends that client's access completely, including its refresh token.
+
+## Sessions, rate limits and CSRF
+
+- Browser sessions last 30 days **since last use** and are tied to a random cookie (`gm_session`; only its hash is stored). A person keeps at most 50 sessions. The cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` when `BASE_URL` is https. Git over HTTPS never uses the cookie, only tokens.
+- State-changing requests from a browser must come from the application's own origin (`Origin` equals `BASE_URL`), which blocks cross-site request forgery. API tokens carry no ambient credentials and are exempt.
+- Sign-in is **rate limited**, by client address (30 failed attempts per 15 minutes) and by the name typed (10 per 15 minutes), counting failures only, and every failure gets the same answer whether the account exists or not. Behind a reverse proxy set `TRUST_PROXY` so that this is the real client address, or all visitors share the proxy's address and its limit. Setup and the start of single sign-on are rate limited as well.
+- Expired sessions and long-dead tokens are cleaned up in the background.
+
+## Settings that belong to administration
+
+**Administration → Instance settings** holds who may create groups and personal repositories, whether public repositories are allowed, the default branch of new repositories, the largest push and how long invitations stay valid. See [Instance settings](/admin/settings). Changing them is audited as `settings.update` with the old and new values.
+
+## Audit log
+
+**Administration → Audit log** (`GET /api/admin/audit`) lists security-relevant events, newest first, with who did it (or no one, for failed sign-ins), the target, details and the client address. Filter by an action or by its prefix (`user` shows every `user.*` event) or by person. It never contains passwords, tokens or secrets. The account and group management described on this page records:
+
+| Action | When |
+| --- | --- |
+| `setup.complete` | The first administrator was created. |
+| `auth.login`, `auth.login_failed` | A sign-in succeeded (`method`: `password` or `oidc`) or failed, with the reason (for example `wrong_password`, `unknown_account`, `account_disabled`, `account_exists`). Failed password sign-ins never store what was typed. |
+| `oidc.update` | The single sign-on settings changed (the secret as `set`, `cleared` or `unchanged`, never its value). |
+| `user.create`, `user.claim` | An account was created (by an administrator, by setup or by single sign-on signup), or an invitation was claimed. |
+| `user.update`, `user.handle`, `user.role`, `user.status` | A name, username, role or status changed (also: promotion through administrator groups). |
+| `user.password_reset`, `user.password_change`, `user.sessions_revoked`, `user.recover` | A password was reset by an administrator or changed by the person, a forced sign-out, and the recovery command. |
+| `token.create`, `token.revoke` | Personal and OAuth tokens. |
+| `group.create`, `group.update`, `group.delete`, `group.member.add`, `group.member.update`, `group.member.remove` | Group and membership changes. |
+| `settings.update` | Instance settings changed. |
+
+The rest of the server records its events in the same log:
+
+| Actions | Listed in |
+| --- | --- |
+| `repo.*`: repositories, forks, settings, invitations, collaborators, group shares, branch protection, branches, tags and commits made in the web app or through the API, force pushes and deleted refs | [Repositories](/guides/repositories#audit-log) and [Git over HTTPS](/guides/git#pushes-that-rewrite-or-remove-history-are-audited) |
+| `change.*`: merge and pull requests opened, closed, reopened, reviewed and merged, comments deleted by a maintainer | [Merge requests](/guides/merge-requests) |
+| `ssh_key.add`, `ssh_key.remove`, `deploy_key.add`, `deploy_key.remove`: SSH keys and deploy keys | [SSH access](/guides/ssh) |
+| `oauth.*`: AI agents registering, being authorized or denied, and their tokens being revoked or reused | [AI agents (MCP)](/guides/mcp) |
+
+Entries made by an AI agent carry the agent's OAuth client in `details.oauthClientId`.

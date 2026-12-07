@@ -1,0 +1,55 @@
+---
+title: "Instance settings"
+description: "Who may create groups and repositories, public repositories, the default branch, the push size limit and how long invitations stay valid."
+---
+
+Instance settings apply to the whole server. Administrators change them under **Administration → Instance settings**, or with `PUT /api/admin/settings` and a [personal access token](/admin/users-and-groups#api-tokens) that has the `admin` scope. Changes take effect immediately, without a restart.
+
+| Setting | Key | Default | What it does |
+| --- | --- | --- | --- |
+| Who can create groups | `groupCreation` | Everyone | `everyone` or `admins`. Whoever creates a group becomes its first admin. Existing groups are not affected. |
+| Allow public repositories | `allowPublicRepos` | On | Off: repositories marked *public* are readable only by signed-in people (they behave as *internal*), and nobody can make a repository public. Turning it back on restores anonymous access to the repositories that were public. |
+| Who can create repositories in their own namespace | `personalRepoCreation` | Everyone | `everyone` or `admins`. Forking counts as creating a repository. |
+| Default branch of new repositories | `defaultBranch` | `main` | The branch a new repository starts with. |
+| Largest push | `maxPushBytes` | 2 GiB | The biggest pack a single `git push` may send. Empty (`null`) means unlimited. At least 1 MiB. |
+| Invitations stay valid for | `invitationExpiryDays` | 7 days | How long a pending invitation to a repository can be accepted. 1 to 90 days. |
+
+## Groups and repositories
+
+**Who can create groups** decides whether any signed-in person can start a [group](/admin/users-and-groups#groups) (and become its admin), or only instance administrators. People who are *invited* to a group by one of its admins are not affected.
+
+**Who can create repositories in their own namespace** only covers a person's *personal* namespace (`https://git.example.com/<username>/…`). Repositories in a group's namespace follow the group roles instead: members with the **maintain** or **admin** role can create them, whatever this setting says. Instance administrators can create repositories anywhere. Setting it to `admins` does not touch existing repositories.
+
+**Allow public repositories** is the switch behind repository visibility. With it off, a repository set to *public* is treated as *internal* by every check (browsing, cloning, search, the API and the MCP server): anonymous visitors see nothing, signed-in people see it. The stored visibility does not change, so turning the setting back on makes those repositories public again. While it is off, the visibility *public* cannot be chosen for new or existing repositories (HTTP 403). Visibility is explained in [Repositories](/guides/repositories).
+
+## Defaults and limits
+
+**Default branch of new repositories** must be a valid branch name: no spaces, no `~ ^ : ? * [ \`, no `..` or `//`, it cannot start with `-` or `/`, end with `.` or `/`, or contain parts that start with `.` or end with `.lock`, and it is at most 250 characters. It applies to repositories created afterwards, including their initial `README.md` commit; existing repositories keep their default branch (a maintainer can change it in the repository's settings), and a fork keeps its source's.
+
+**Largest push** is git's `receive.maxInputSize`: a single push whose pack is larger is refused before anything is stored, over HTTPS and over SSH. People can push a large history in several smaller steps. A reverse proxy or CDN in front of the server may have its own, lower limit (see [TLS, proxies and client addresses](/installation#tls-proxies-and-client-addresses)). The web app's JSON requests (for example committing files from the browser) have their own cap, `MAX_API_BODY_BYTES` ([Configuration](/configuration#environment-variables)). In the web app the limit has a unit selector; through the API it is a number of bytes.
+
+**Invitations stay valid for** applies when an invitation is created: changing it does not shorten or extend invitations that are already pending. Once an invitation has expired it can no longer be accepted and disappears from the invited person's list; a repository admin can invite them again.
+
+## Changing settings through the API
+
+`GET /api/admin/settings` returns every setting. `PUT /api/admin/settings` takes the settings to change; **settings you leave out keep their value**, and every value you send is validated (a wrong one answers `400` with the reason and changes nothing):
+
+```sh
+curl -X PUT "$BASE_URL/api/admin/settings" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "groupCreation": "admins", "defaultBranch": "main", "maxPushBytes": 5368709120, "invitationExpiryDays": 14 }'
+```
+
+`maxPushBytes: null` removes the limit. Unknown settings are refused.
+
+Changes are recorded in the [audit log](/admin/users-and-groups#audit-log) as `settings.update`, with the old and new value of every setting that changed. A request that changes nothing is not recorded.
+
+## Not on this page
+
+Settings that belong to the deployment rather than to the instance are set with Helm values or environment variables (`BASE_URL`, `TRUST_PROXY`, the SSH server, request size limits, …): see [Configuration](/configuration). Single sign-on is configured under **Administration → Authentication**: see [Single sign-on](/admin/oidc).
+
+## Audit log
+
+**Administration → Audit log** lists security-relevant events, newest first: sign-ins and failed sign-ins, account, role and username changes, tokens, group and membership changes, single sign-on and setting changes, and the events of repositories (visibility, collaborators, deploy keys, …). Each entry has the time, who did it, what it affected and the client address; filter by action, for example `settings.update`, or by prefix (`user` for every `user.*` event). The list of events is in [Users, groups and roles](/admin/users-and-groups#audit-log).
+
+Administrators manage the server and have admin access to every repository for moderation and recovery. That is deliberate and visible: what they change is recorded.

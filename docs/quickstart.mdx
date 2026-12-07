@@ -1,0 +1,77 @@
+---
+title: "Quickstart"
+description: "Install git-mcp on a Kubernetes cluster with Helm, create the administrator and push your first repository."
+---
+
+You need a Kubernetes cluster with a default (or named) StorageClass, `kubectl`, and Helm 3. The container image is public; no registry credentials are needed.
+
+## 1. Install the chart
+
+Add the Helm repository:
+
+```sh
+helm repo add git-mcp https://git-mcp-charts.r5d.app
+helm repo update
+```
+
+To try it on your own machine through a port-forward:
+
+```sh
+helm install git-mcp git-mcp/git-mcp --namespace git-mcp --create-namespace \
+  --set baseUrl=http://localhost:3000
+kubectl -n git-mcp rollout status deployment/git-mcp
+kubectl -n git-mcp port-forward svc/git-mcp 3000:80
+```
+
+Or install it on its own hostname, through your ingress controller:
+
+```sh
+helm install git-mcp git-mcp/git-mcp --namespace git-mcp --create-namespace \
+  --set baseUrl=https://git.example.com \
+  --set ingress.enabled=true \
+  --set ingress.className=nginx \
+  --set 'ingress.hosts[0].host=git.example.com' \
+  --set 'ingress.tls[0].secretName=git-example-com-tls' \
+  --set 'ingress.tls[0].hosts[0]=git.example.com' \
+  --set-string 'ingress.annotations.nginx\.ingress\.kubernetes\.io/proxy-body-size=0'
+```
+
+`baseUrl` must be exactly the address people type into their browser. HTTPS clone URLs, single sign-on and MCP sign-in are built from it. Git over SSH needs one more step to be reachable from outside the cluster: see [SSH access](/ssh-access).
+
+## 2. Create the administrator
+
+A new installation has no users. The chart generates a one-time **setup token**, so that nobody else can claim your server first:
+
+```sh
+kubectl -n git-mcp get secret git-mcp -o jsonpath='{.data.SETUP_TOKEN}' | base64 -d; echo
+```
+
+Open `baseUrl/setup` (for example `http://localhost:3000/setup`) and enter your name, email, a user name (your namespace), a password of at least 10 characters and the setup token. This first account is the instance administrator.
+
+## 3. Push a repository
+
+1. Create a repository with **New → Repository**.
+2. Create a personal access token under **Settings → Access tokens** with the *write* scope.
+3. Push an existing project; git asks for a user name (anything) and a password (the token):
+
+   ```sh
+   git remote add origin https://git.example.com/<you>/<repository>.git
+   git push -u origin main
+   ```
+
+To use SSH instead, add your public key under **Settings → SSH keys**.
+
+## 4. Invite people and connect agents
+
+- **People**: create accounts under **Administration → Users**, or set up [single sign-on](/admin/oidc). Create groups for teams and invite people to private repositories from the repository's **Settings → Access**.
+- **AI agents**: the **Connect** page shows the commands for your server. For example, Claude Code:
+
+  ```sh
+  claude mcp add --transport http git-mcp https://git.example.com/mcp
+  ```
+
+## Next steps
+
+- [Installation](/installation): storage, TLS, reverse proxies, secrets and production values.
+- [SSH access](/ssh-access): expose git over SSH.
+- [Operations](/operations): backups, monitoring and storage.

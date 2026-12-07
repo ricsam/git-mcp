@@ -1,0 +1,39 @@
+---
+title: "Upgrades"
+description: "Upgrade the Helm chart and the application safely, and roll back when needed."
+---
+
+The application version is tied to the chart: each chart version runs the image of its `appVersion` unless you set `image.tag`. Upgrading means upgrading the chart.
+
+## Before you upgrade
+
+1. Read the [release notes](/releases) of every version between yours and the new one, especially notes about **database migrations** and changed values.
+2. [Back up](/operations#backups) the data volume and keep the encryption key. Database migrations cannot be undone; this backup is your way back.
+
+## Upgrade
+
+```sh
+helm repo update git-mcp
+helm search repo git-mcp --versions                       # pick the version
+helm upgrade git-mcp git-mcp/git-mcp --version <version> --namespace git-mcp -f values.yaml
+kubectl -n git-mcp rollout status deployment/git-mcp
+curl https://git.example.com/readyz                        # shows the new version
+```
+
+What happens:
+
+- The old pod stops before the new one starts (`Recreate`): git-mcp is unavailable for a short time, usually seconds. Clones, pushes and page loads in flight fail; repeat them. A push either lands completely or not at all.
+- Database migrations run automatically when the new version starts, before it reports ready. A large database can take longer.
+- The Secret with the encryption key and the SSH host keys on the volume are kept as they are.
+- A chart upgrade that changes nothing about the pod (for example a new chart version with only documentation changes) does not restart it. The one exception is the first upgrade of an installation made with chart 0.1.0, which restarts the pod once ([release notes](/releases)).
+
+Keep your settings in a values file and pass it to every upgrade (`-f values.yaml`). `--reuse-values` also works, but it hides changes to the chart's defaults.
+
+## Roll back
+
+- **Without a database migration** in between (see the release notes): `helm rollback git-mcp --namespace git-mcp` returns to the previous release.
+- **After a database migration**, an older version cannot use the migrated database. [Restore the backup](/operations#restore) taken before the upgrade, then install the previous chart version: `helm rollback git-mcp --namespace git-mcp`, or `helm upgrade` with the old `--version`. Never roll back only the image.
+
+## Kubernetes maintenance
+
+Draining the node moves git-mcp to another node: the pod stops, the volume detaches and reattaches, and the pod starts again. Plan for a short interruption. Don't run a second copy of the pod to avoid it; two servers on one volume corrupt the database and the repositories.

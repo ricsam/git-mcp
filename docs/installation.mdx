@@ -1,0 +1,144 @@
+---
+title: "Installation"
+description: "Install git-mcp on Kubernetes with the Helm chart: requirements, values, TLS and proxies, secrets and the first administrator."
+---
+
+git-mcp runs as **one pod with one persistent volume**. The volume holds the database, every repository and the SSH host keys. The chart creates a Deployment (one replica, `Recreate` strategy), a Service for HTTP, a Service for SSH, a PersistentVolumeClaim, a Secret with the encryption key and setup token, and optionally an Ingress and a NetworkPolicy.
+
+## Requirements
+
+- **Kubernetes and Helm 3.** The chart uses only standard resources (`networking.k8s.io/v1` Ingress and NetworkPolicy), and its pod meets the *restricted* Pod Security Standard (non-root, read-only root filesystem, no capabilities).
+- **A StorageClass with ReadWriteOnce volumes.** Name it explicitly when your cluster has several default classes. Choose a class that supports volume expansion so that you can grow the volume with your repositories ([Operations](/operations#storage)).
+- **A hostname, TLS and an ingress controller** (or another reverse proxy) for production. People, `git` over HTTPS and AI agents all reach git-mcp through `baseUrl`.
+- **A way to route TCP to the pod** if people should use git over SSH from outside the cluster: a `LoadBalancer`, a `NodePort` or your ingress controller's TCP routing. See [SSH access](/ssh-access).
+- **Outbound HTTPS** from the pod to your identity provider if you use [single sign-on](/admin/oidc).
+- No registry credentials: the image `ghcr.io/ricsam/git-mcp` is public.
+
+## Add the Helm repository
+
+```sh
+helm repo add git-mcp https://git-mcp-charts.r5d.app
+helm repo update
+helm search repo git-mcp --versions
+```
+
+`helm show values git-mcp/git-mcp` prints every value with its default; [Configuration](/configuration) describes them.
+
+## Write your values
+
+A typical production `values.yaml`:
+
+```yaml
+# The exact origin people use in their browser: https, no path.
+baseUrl: https://git.example.com
+
+persistence:
+  storageClass: fast-ssd      # your StorageClass
+  size: 100Gi                 # every repository with its full history
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt   # if you use cert-manager
+    # A git push is one request with the whole pack: don't limit its size, and don't buffer it.
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+  hosts:
+    - host: git.example.com   # path / (Prefix) by default
+  tls:
+    - secretName: git-example-com-tls
+      hosts: [git.example.com]
+
+ssh:
+  enabled: true
+  publicHost: git.example.com   # what people connect to (defaults to baseUrl's host)
+  service:
+    type: LoadBalancer          # see SSH access for NodePort and ingress TCP routing
+    port: 22
+
+resources:
+  requests: { cpu: 200m, memory: 512Mi }
+  limits: { memory: 4Gi }
+```
+
+The image tag defaults to the chart's app version, so pinning the chart version (`--version`) pins the application too.
+
+## Install
+
+```sh
+helm install git-mcp git-mcp/git-mcp --version 0.2.0 \
+  --namespace git-mcp --create-namespace -f values.yaml
+kubectl -n git-mcp rollout status deployment/git-mcp
+curl https://git.example.com/readyz     # {"ok":true,"version":"0.2.0"}
+```
+
+The examples on these pages assume a release named `git-mcp` in the namespace `git-mcp`. Most resources take the release's name (`git-mcp` here; with another release name, `<release>-git-mcp`); the SSH Service adds `-ssh`.
+
+## Claim the administrator account
+
+A new installation has no users, and the first account to be created becomes the **instance administrator**. So that nobody else can claim a server they find first, creating it requires the **setup token** that the chart generated:
+
+```sh
+kubectl -n git-mcp get secret git-mcp -o jsonpath='{.data.SETUP_TOKEN}' | base64 -d; echo
+```
+
+Open `https://git.example.com/setup` and enter your name, email, user name, a password of at least 10 characters and the token. Setup works exactly once; afterwards the token is useless and `/setup` only offers to sign in. Wrong tokens are rate limited.
+
+Keep at least one administrator with a password: password sign-in keeps working when single sign-on is broken. Next, set up [single sign-on](/admin/oidc) and [users and groups](/admin/users-and-groups).
+
+## Secrets
+
+By default the chart creates the Secret `git-mcp` with two keys, generated on the first install:
+
+| Key | What |
+| --- | --- |
+| `SETTINGS_ENCRYPTION_KEY` | Encrypts secrets stored in the database, such as the single sign-on client secret. Keep it with your backups; without it those secrets must be entered again. Repositories are not encrypted with it. |
+| `SETUP_TOKEN` | The claim token for creating the first administrator. |
+
+Upgrades read the existing Secret and keep its values. The Secret (and the data volume) are annotated `helm.sh/resource-policy: keep`, so `helm uninstall` leaves them in place.
+
+To manage the keys yourself, create the Secret before installing and point the chart at it:
+
+```sh
+kubectl -n git-mcp create secret generic git-mcp-keys \
+  --from-literal=SETTINGS_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+  --from-literal=SETUP_TOKEN="$(openssl rand -hex 20)"
+```
+
+```yaml
+secrets:
+  existingSecret: git-mcp-keys
+```
+
+<Warning>
+Use `existingSecret` with tools that render the chart without access to the cluster, such as Argo CD or `helm template`. They cannot read the existing Secret, so the generated one would get **new random values on every render**, and the server could no longer read its stored secrets.
+</Warning>
+
+## TLS, proxies and client addresses
+
+- **TLS** terminates at your ingress or proxy; `baseUrl` uses `https`. The server refuses to start in production with an `http` `baseUrl`, except for `localhost`.
+- **Host and paths**: serve git-mcp on its own hostname at `/`. Pass the `Host` and `Authorization` headers through unchanged: `git` sends the token in `Authorization`.
+- **Request size**: a `git push` over HTTPS sends the whole pack in one request, as large as the commits being pushed. Let your proxy accept large bodies (ingress-nginx: `proxy-body-size: "0"`) and don't buffer them. Some CDNs cap request bodies, for example Cloudflare at 100 MB: larger pushes then need SSH, which has no such limit. The server's own limit is the instance setting **Largest push** ([Instance settings](/admin/settings)).
+- **Timeouts**: allow several minutes for reads and writes, so that large clones and pushes complete.
+- **Client addresses**: rate limits and the audit log use the client's address. `config.trustProxy: true` (the default) takes it from the last `X-Forwarded-For` entry, which your ingress sets. Behind two proxies that both append to that header, such as a CDN in front of the ingress, set `config.trustProxy: 2`. Set it to `false` when clients can reach the pod without going through a proxy.
+
+## Restricting network access
+
+```yaml
+networkPolicy:
+  enabled: true
+  ingressFrom:                       # only the ingress controller may reach the HTTP port
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+  sshFrom: []                        # empty: anyone may reach the SSH port
+```
+
+`networkPolicy.egress` restricts outgoing traffic as well. If you set it, allow DNS and HTTPS to your identity provider.
+
+## Without Kubernetes
+
+The same image runs anywhere containers run: see [Docker](/docker).

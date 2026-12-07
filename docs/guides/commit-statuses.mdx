@@ -1,0 +1,199 @@
+---
+title: "Commit statuses"
+description: "Report the results of builds, tests and deployments on commits from your CI/CD tools: states and contexts, the combined status, the API with a personal access token, required status checks before merging, pull requests from forks, where statuses show up, limits and the audit log."
+---
+
+CI/CD tools (a build server, a test runner, a deployment tool that starts review apps) report what they found out about a commit as **commit statuses**. People see them next to commits and branches and on merge and pull requests, and [branch protection](/guides/repositories#branch-protection) can require them to succeed before anything is merged. This page is for the people who connect such tools. The API follows GitHub's commit status API closely, so an existing integration needs few changes (see [Coming from GitHub](#coming-from-github)).
+
+## How statuses work
+
+A status is one report about one commit:
+
+| Field | What it is |
+| --- | --- |
+| `context` | What reports, for example `ci/build`, `tests/unit`, `deploy/staging` or `cd/review-app`. Choose a fixed name per check. |
+| `state` | `pending`, `running`, `success`, `failure`, `error` or `cancelled` (below). |
+| `description` | Optional. One line about the result, for example `118 of 120 tests passed`. |
+| `targetUrl` | Optional. A link to the details: the build log, the deployment, the review app. |
+
+The **newest** status of a context is its current status: report `pending` when a build is queued, `running` when it starts and `success` or `failure` when it ends, all with the same context, and the commit shows the last one. The earlier reports stay as the context's history. Statuses belong to a **commit**: a new commit on a branch starts without any, so report again for every commit you check.
+
+| State | Meaning |
+| --- | --- |
+| `pending` | Queued, not started yet. |
+| `running` | In progress. |
+| `success` | The check passed. |
+| `failure` | The check ran and failed (tests failed, the deployment did not come up). |
+| `error` | The check could not run (the runner crashed, a dependency was unreachable). |
+| `cancelled` | Stopped before it finished. |
+
+The **combined status** of a commit sums up the current status of all its contexts:
+
+| Combined status | When |
+| --- | --- |
+| `failure` | At least one context is `failure`, `error` or `cancelled`. |
+| `pending` | Otherwise, at least one is `pending` or `running`. |
+| `success` | Otherwise, at least one context reported and all succeeded. |
+| `none` | Nothing has reported on the commit. |
+
+## A token for your tool
+
+Tools report with a [personal access token](/admin/users-and-groups#api-tokens) that has the **`write` scope**, of an account with the **write** role (or more) on the repository. Give the tool an account of its own, for example a user `ci-bot` that is a member with write access of the group owning the repositories, so that its statuses say who reported them and its token can be revoked on its own. Tokens that an AI agent got through [MCP](/guides/mcp) cannot use the API directly; agents report with the `set_commit_status` tool instead.
+
+## Report a status
+
+`POST /api/repos/<namespace>/<repository>/statuses/<sha>`, where `<sha>` is the **full 40-character SHA** of the commit:
+
+```sh
+export BASE_URL=https://git.example.com
+export TOKEN=gmp_…                      # a personal access token with the write scope
+SHA=$(git rev-parse HEAD)
+
+# The build started…
+curl -X POST "$BASE_URL/api/repos/acme/website/statuses/$SHA" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "state": "running", "context": "ci/build", "description": "Build started", "targetUrl": "https://ci.example.com/runs/812" }'
+
+# …and passed
+curl -X POST "$BASE_URL/api/repos/acme/website/statuses/$SHA" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "state": "success", "context": "ci/build", "description": "214 tests passed", "targetUrl": "https://ci.example.com/runs/812" }'
+```
+
+The answer (HTTP 201) is the status as recorded:
+
+```json
+{
+  "id": "6f1c9a2e-0b7d-4a4e-9f0e-2d8c1b3a5e77",
+  "sha": "c6079b2e5a47f61f79164897e9fbaa3c0c9fb958",
+  "context": "ci/build",
+  "state": "success",
+  "description": "214 tests passed",
+  "targetUrl": "https://ci.example.com/runs/812",
+  "creator": { "id": "1d0e…", "handle": "ci-bot", "name": "CI" },
+  "createdAt": "2026-12-07T10:21:43.512Z"
+}
+```
+
+What the server accepts:
+
+| Field | Rules |
+| --- | --- |
+| `state` | Required: one of the six states. |
+| `context` | Required: 1 to 100 characters on one line. Spaces at the start and end are removed; control characters and invisible formatting characters are refused. Contexts are compared exactly, letter case included. |
+| `description` | Optional: at most 300 characters on one line. Empty or `null` means none. |
+| `targetUrl` | Optional: an absolute `http` or `https` address of at most 2000 characters, without spaces and without a user name or password in it. Everybody who can read the repository sees it. Empty or `null` means none. |
+
+Other fields are refused, so a typo does not go unnoticed.
+
+| Answer | When |
+| --- | --- |
+| `201` | Recorded. |
+| `400` | The SHA is not a full 40-character SHA, or a field breaks the rules above (the message says which). |
+| `401` | No valid token. |
+| `403` | The token lacks the `write` scope, the account lacks the write role, or the repository is archived. |
+| `404` | The repository does not exist or the account cannot read it, or the SHA is not a commit of this repository (`Commit not found`). |
+| `409` | The commit has reached a [limit](#limits). |
+
+## Read statuses
+
+Everybody who can read a repository can read its statuses (without a token for public repositories). The commit can be named like everywhere else: a full or abbreviated SHA, a branch or tag name (write `/` in a branch name as `%2F`), or `HEAD` for the default branch.
+
+```sh
+# The combined status of the head of main, with the current status of every context
+curl "$BASE_URL/api/repos/acme/website/commits/main/status" -H "Authorization: Bearer $TOKEN"
+
+# The current status of every context, in pages (cursor and limit, at most 100 per page)
+curl "$BASE_URL/api/repos/acme/website/commits/$SHA/statuses" -H "Authorization: Bearer $TOKEN"
+
+# Every status ever reported on the commit, newest first
+curl "$BASE_URL/api/repos/acme/website/commits/$SHA/statuses?history=1" -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "sha": "c6079b2e5a47f61f79164897e9fbaa3c0c9fb958",
+  "state": "pending",
+  "totalCount": 2,
+  "statuses": [
+    { "context": "cd/review-app", "state": "running", "description": "Deploying the review app", "targetUrl": "https://cd.example.com/apps/website-12", "…": "…" },
+    { "context": "ci/build", "state": "success", "description": "214 tests passed", "targetUrl": "https://ci.example.com/runs/812", "…": "…" }
+  ]
+}
+```
+
+The statuses come most recently updated first. Lists of statuses are paginated with `cursor` and `limit`, like the other lists of the API: pass `nextCursor` back as `cursor` until it is `null`. For many commits at once, `GET /api/repos/<namespace>/<repository>/statuses?shas=<sha>,<sha>,…` answers the combined status of up to 100 commits.
+
+## Find the merge request of a branch
+
+Tools that deploy review apps usually need the merge or pull request of the branch they built. `sourceBranch` filters the list by the exact branch name, and every entry carries the combined status of its head commit as `headStatus`:
+
+```sh
+curl "$BASE_URL/api/repos/acme/website/changes?sourceBranch=feature%2Flogin" -H "Authorization: Bearer $TOKEN"
+```
+
+Without `state` the list has the open changes only; add `kind=merge_request` to leave out pull requests from forks with a branch of the same name. See [Merge and pull requests](/guides/merge-requests#using-the-api) for the rest of that API.
+
+## Require checks before merging
+
+A [branch protection rule](/guides/repositories#branch-protection) can list **required status checks**: contexts whose current status on the head commit of a merge or pull request must be `success` before it can be merged into the matching branches. Maintainers set them under **Settings → Branches**, one context per line (at most 20), or with the API:
+
+```sh
+curl -X POST "$BASE_URL/api/repos/acme/website/protections" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "pattern": "main", "pushRole": "nobody", "requiredStatusChecks": ["ci/build", "cd/review-app"] }'
+```
+
+While a required context has not reported on the head commit, or its current status is anything but `success` (`pending`, `running`, `failure`, `error`, `cancelled`), the merge box names it and merging is refused with HTTP 412, for example:
+
+```text
+main requires the status checks "ci/build", "cd/review-app" to succeed on the head commit; "cd/review-app" is still running.
+```
+
+- Only the listed contexts count. Others are shown, but a failing one does not stop a merge.
+- New commits on the source branch start without statuses: the checks have to pass again on the new head.
+- The contexts must match exactly. Watch the letter case, and use the same name in the rule and in the tool.
+- Anyone with write access can report a status under any context. Required checks keep untested commits from being merged by mistake; they are no protection against people with write access acting on purpose.
+
+## Pull requests from forks
+
+A pull request's head commit lives in the fork, and the original repository keeps a copy as `refs/pull/<n>/head`. The statuses that count for a pull request are the ones reported to the **original** (target) repository, by people with write access there, so a tool that builds pull requests fetches `refs/pull/<n>/head` from the original and reports to the original. Statuses that the fork's owner reports to the fork show on the fork's own pages only: they never count for the pull request or its required checks, so nobody can pass the checks of a repository from their fork.
+
+## Where statuses show up
+
+| Where | What |
+| --- | --- |
+| A commit's page | A **Checks** section with the current status of every context: its state, description, who reported it and when, and **Details**, which opens the `targetUrl` in a new tab. |
+| Commit lists, the branch list, the latest commit on the code page | An icon with the combined status; clicking it lists the checks. |
+| A merge or pull request | A **checks** panel for the head commit above the merge box, with the required contexts marked and the ones that have not reported yet listed as expected. The merge box shows what blocks merging. |
+| The lists of merge and pull requests | An icon with the combined status of each head commit. |
+
+The icons: a green check for success, a red cross for failure, a red alert for an error, an amber dot while pending, a blue dot while running, a grey slash when cancelled.
+
+## AI agents
+
+Agents connected through [MCP](/guides/mcp) read statuses with `get_commit_statuses` (the combined status of a branch, tag or commit with the current status of every context, or the whole history) and see the checks of a merge or pull request in `get_change`. With a connection that may write, `set_commit_status` reports a status, for example after the agent ran the tests itself. Contexts and descriptions reach the agent as untrusted text, like everything else other people wrote.
+
+## Limits
+
+| What | Limit |
+| --- | --- |
+| Statuses per commit and repository (the history included) | 1000; beyond that HTTP 409 |
+| Contexts per commit and repository | 100; a new context beyond that is HTTP 409, the existing ones can keep reporting |
+| Required status checks per branch protection rule | 20 |
+| `context`, `description`, `targetUrl` | 100, 300 and 2000 characters |
+
+Statuses are kept with the repository and deleted with it. Renaming or transferring a repository keeps them.
+
+## Audit log
+
+Every status is recorded in the [audit log](/admin/users-and-groups#audit-log) as `repo.status.create`, with who reported it, the repository, the commit, the context and the state, never the description or the link.
+
+## Coming from GitHub
+
+| GitHub | git-mcp |
+| --- | --- |
+| `POST /repos/{owner}/{repo}/statuses/{sha}` | `POST /api/repos/{namespace}/{repository}/statuses/{sha}`; the SHA must be a full SHA |
+| `GET /repos/{owner}/{repo}/commits/{ref}/status` | `GET /api/repos/{namespace}/{repository}/commits/{ref}/status`, with `totalCount` and `statuses` |
+| `GET /repos/{owner}/{repo}/commits/{ref}/statuses` | `GET …/commits/{ref}/statuses?history=1` (without `history`: the current status of each context) |
+| `target_url`, `created_at`, `total_count` | `targetUrl`, `createdAt`, `totalCount` (camelCase everywhere) |
+| States `pending`, `success`, `failure`, `error` | The same, plus `running` and `cancelled` |
+| Combined state `pending` when nothing reported | `none` |
+| `Authorization: token …` | `Authorization: Bearer gmp_…` |

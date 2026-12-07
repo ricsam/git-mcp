@@ -1,0 +1,55 @@
+---
+title: "Docker"
+description: "Run git-mcp with Docker or Docker Compose, without Kubernetes."
+---
+
+The Helm chart is the supported way to run git-mcp in production, but the same image runs anywhere containers run. It serves HTTP on port 3000 and SSH on port 2222, runs as user 1000, and keeps everything under `/data`.
+
+## Docker
+
+```sh
+# Generate the encryption key once and keep it (with your backups)
+openssl rand -base64 32 > git-mcp-encryption-key.txt
+
+docker volume create git-mcp-data
+docker run -d --name git-mcp --restart unless-stopped \
+  -p 3000:3000 -p 2222:2222 -v git-mcp-data:/data \
+  -e BASE_URL=https://git.example.com \
+  -e SETTINGS_ENCRYPTION_KEY="$(cat git-mcp-encryption-key.txt)" \
+  -e SETUP_TOKEN="$(openssl rand -hex 20)" \
+  -e TRUST_PROXY=true \
+  -e SSH_PUBLIC_HOST=git.example.com -e SSH_PUBLIC_PORT=2222 \
+  ghcr.io/ricsam/git-mcp:0.2.0
+```
+
+- Put a reverse proxy with TLS in front of port 3000 and follow the [proxy requirements](/installation#tls-proxies-and-client-addresses). For a quick local try, use `-e BASE_URL=http://localhost:3000` and open that address.
+- Port 2222 serves git over SSH directly; publish it on port 22 (`-p 22:2222`, with `SSH_PUBLIC_PORT=22`) if the host's own SSH server uses another port. Set `SSH_ENABLED=false` for HTTPS only.
+- Read the setup token with `docker inspect git-mcp --format '{{range .Config.Env}}{{println .}}{{end}}' | grep SETUP_TOKEN`, then open `BASE_URL/setup` to create the administrator.
+- All variables are listed under [Configuration](/configuration#environment-variables).
+- Run exactly one container per volume.
+
+## Docker Compose
+
+```yaml compose.yaml
+services:
+  git-mcp:
+    image: ghcr.io/ricsam/git-mcp:0.2.0
+    restart: unless-stopped
+    ports: ["3000:3000", "2222:2222"]
+    volumes: ["git-mcp-data:/data"]
+    environment:
+      BASE_URL: https://git.example.com
+      SETTINGS_ENCRYPTION_KEY: ${GIT_MCP_ENCRYPTION_KEY:?set it in .env}
+      SETUP_TOKEN: ${GIT_MCP_SETUP_TOKEN:-}
+      TRUST_PROXY: "true"
+      SSH_PUBLIC_HOST: git.example.com
+      SSH_PUBLIC_PORT: "2222"
+volumes:
+  git-mcp-data:
+```
+
+Put `GIT_MCP_ENCRYPTION_KEY` (and optionally `GIT_MCP_SETUP_TOKEN`) in a `.env` file next to `compose.yaml`, then `docker compose up -d`.
+
+## Backups and upgrades
+
+Stop the container, copy the volume (`docker run --rm -v git-mcp-data:/data -v "$PWD":/backup alpine tar -C /data -cf /backup/git-mcp-backup.tar git-mcp.sqlite repos ssh`), and start it again. Keep the encryption key with the backup. To upgrade, pull the new image tag and recreate the container; database migrations run on start and cannot be undone, so back up first ([Upgrades](/upgrades)).

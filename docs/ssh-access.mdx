@@ -1,0 +1,108 @@
+---
+title: "SSH access"
+description: "Expose git over SSH: LoadBalancer and NodePort Services, TCP routing through ingress-nginx or Traefik, clone URLs and host keys."
+---
+
+git-mcp has its own SSH server for git: it listens on port `2222` inside the pod and serves only `git clone`, `fetch` and `push` (no shell). The chart puts it behind a separate Service, `git-mcp-ssh`. An Ingress cannot carry SSH, because Ingresses route HTTP only, so you choose how SSH traffic reaches that Service.
+
+Two values decide what people see in SSH clone URLs:
+
+| Value | Default | Set it to |
+| --- | --- | --- |
+| `ssh.publicHost` | `baseUrl`'s host | The host name people's machines connect to for SSH. |
+| `ssh.publicPort` | `ssh.service.port` (22) | The port they connect to. On port 22, clone URLs are `git@host:owner/repo.git`; on any other port `ssh://git@host:port/owner/repo.git`. |
+
+If you don't want SSH at all, set `ssh.enabled: false`: the server and the Service are not created, and the web app offers only HTTPS clone URLs.
+
+## Choose how to expose it
+
+<Tabs>
+  <Tab title="LoadBalancer">
+    The simplest option on clusters with a load balancer implementation (cloud providers, MetalLB, kube-vip):
+
+    ```yaml
+    ssh:
+      publicHost: git-ssh.example.com
+      service:
+        type: LoadBalancer
+        port: 22
+        externalTrafficPolicy: Local   # keeps clients' addresses in the logs
+    ```
+
+    Point a DNS record for `ssh.publicHost` at the load balancer's address (`kubectl -n git-mcp get svc git-mcp-ssh`). If the load balancer shares its address with your ingress controller (some MetalLB setups do), `ssh.publicHost` can be the same name as `baseUrl`'s host.
+  </Tab>
+  <Tab title="NodePort">
+    Without a load balancer, open a fixed port on every node:
+
+    ```yaml
+    ssh:
+      publicHost: git.example.com    # a name that resolves to your nodes
+      publicPort: 30022
+      service:
+        type: NodePort
+        port: 22
+        nodePort: 30022
+        externalTrafficPolicy: Local
+    ```
+
+    Allow the port in your nodes' firewall. Clone URLs become `ssh://git@git.example.com:30022/owner/repo.git`.
+  </Tab>
+  <Tab title="ingress-nginx">
+    ingress-nginx can forward raw TCP. Keep the SSH Service as `ClusterIP` and add it to the controller's TCP services (with the ingress-nginx Helm chart):
+
+    ```yaml ingress-nginx values
+    tcp:
+      "22": "git-mcp/git-mcp-ssh:22"
+    ```
+
+    This also exposes port 22 on the controller's own Service. Clone URLs use `baseUrl`'s host and port 22, so the git-mcp defaults already fit.
+  </Tab>
+  <Tab title="Traefik">
+    Add an entry point for SSH to Traefik (Traefik Helm chart values):
+
+    ```yaml traefik values
+    ports:
+      ssh:
+        port: 2222
+        expose: { default: true }
+        exposedPort: 22
+        protocol: TCP
+    ```
+
+    Then route it to git-mcp with an `IngressRouteTCP`:
+
+    ```yaml
+    apiVersion: traefik.io/v1alpha1
+    kind: IngressRouteTCP
+    metadata:
+      name: git-mcp-ssh
+      namespace: git-mcp
+    spec:
+      entryPoints: [ssh]
+      routes:
+        - match: HostSNI(`*`)
+          services:
+            - name: git-mcp-ssh
+              port: 22
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+**Behind an HTTP-only proxy or CDN** (for example a Cloudflare-proxied DNS record or a tunnel that carries only HTTP), SSH cannot pass through. Give SSH its own DNS name that points straight at your load balancer or nodes (a DNS-only record), or offer HTTPS only.
+</Note>
+
+## Check it
+
+```sh
+ssh -T git@git.example.com              # or: ssh -T -p 30022 git@git.example.com
+# Hi alice! You've successfully authenticated, but git-mcp does not provide shell access.
+```
+
+`Permission denied (publickey)` means the connection works but the key is not registered: add it under **Settings → SSH keys** ([SSH keys](/guides/ssh)).
+
+## Host keys
+
+The server generates its SSH host keys (Ed25519 and RSA) on the first start and keeps them on the data volume, in `/data/ssh`. Their fingerprints are shown on the **Connect** page, so people can verify them when `ssh` asks the first time.
+
+Keep the host keys with your [backups](/operations#backups). If they are lost or a new installation generates new ones, everyone's `ssh` warns that the host key changed (`REMOTE HOST IDENTIFICATION HAS CHANGED`) until they remove the old entry with `ssh-keygen -R <host>`.

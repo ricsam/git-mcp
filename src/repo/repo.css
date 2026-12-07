@@ -1,0 +1,6 @@
+/* Repository pages: dark-mode syntax colors (tokens carry --hl-dark), code tables. */
+@media (prefers-color-scheme: dark) {
+  .hl { color: var(--hl-dark) !important; }
+}
+.code-table td.ln { user-select: none; }
+.code-table tr.line-hl td { background: color-mix(in srgb, #f5c542 22%, transparent); }

@@ -1,0 +1,66 @@
+name: Publish Helm repository to R2
+
+# Public Helm repository: https://git-mcp-charts.r5d.app (Cloudflare R2 bucket git-mcp-charts).
+# GitHub Releases (helm-git-mcp-<version>) archive every chart; R2 serves byte-identical copies and index.yaml.
+# See internal-docs/helm-publishing.md.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'charts/**'
+      - 'scripts/publish-helm.sh'
+      - 'scripts/upload-helm-r2.py'
+      - 'scripts/helm-repository.html'
+      - '.github/workflows/chart.yml'
+
+permissions:
+  contents: read
+
+# Never interrupt a publication, and never run two publishers together.
+concurrency:
+  group: helm-r2
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'ricsam/git-mcp' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the helm-git-mcp-<version> release that archives a new chart version
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HELM_REPO_URL: ${{ vars.R2_CHART_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select an isolated repository directory
+        run: echo "HELM_REPO_DIR=$RUNNER_TEMP/helm-site-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Verify chart
+        run: |
+          set -euo pipefail
+          helm lint --strict charts/git-mcp --set baseUrl=https://git.example.com
+          helm template git-mcp charts/git-mcp --set baseUrl=https://git.example.com > /dev/null
+      - name: Archive the version and build the repository
+        run: bash scripts/publish-helm.sh
+      - name: Install current AWS CLI v2 (conditional uploads)
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/aws-cli-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          curl --fail --silent --show-error --location https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o "$work/aws.zip"
+          unzip -q "$work/aws.zip" -d "$work"
+          sudo "$work/aws/install" --update
+          aws s3api put-object --generate-cli-skeleton input | python3 -c 'import json,sys; assert "IfNoneMatch" in json.load(sys.stdin), "AWS CLI lacks conditional upload support"'
+      - name: Publish immutable packages, then the index; verify public HTTPS
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          R2_CHART_BUCKET: ${{ vars.R2_CHART_BUCKET }}
+          R2_CHART_PUBLIC_URL: ${{ vars.R2_CHART_PUBLIC_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: python3 scripts/upload-helm-r2.py

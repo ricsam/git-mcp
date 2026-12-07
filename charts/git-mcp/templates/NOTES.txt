@@ -1,0 +1,39 @@
+{{- $baseUrl := include "git-mcp.baseUrl" . -}}
+{{- $secretName := include "git-mcp.secretName" . -}}
+git-mcp {{ .Chart.AppVersion }} is installed as {{ include "git-mcp.fullname" . }} in namespace {{ .Release.Namespace }}.
+
+1. Read the setup claim token:
+
+   kubectl -n {{ .Release.Namespace }} get secret {{ $secretName }} \
+     -o jsonpath='{.data.{{ .Values.secrets.keys.setupToken }}}' | base64 -d; echo
+
+2. Open {{ $baseUrl }}/setup and create the first administrator account with that token.
+
+3. Optional single sign-on: under Administration → Authentication, configure your OIDC
+   provider with the redirect (callback) URL:
+
+   {{ $baseUrl }}/api/auth/oidc/callback
+
+4. Git over HTTPS: {{ $baseUrl }}/<owner>/<repository>.git (use a personal access token as the password).
+{{- if .Values.ssh.enabled }}
+
+5. Git over SSH: the server listens on port {{ .Values.ssh.containerPort }} in the pod, exposed by the Service
+   {{ include "git-mcp.fullname" . }}-ssh ({{ .Values.ssh.service.type }}, port {{ .Values.ssh.service.port }}{{ if and (eq .Values.ssh.service.type "NodePort") .Values.ssh.service.nodePort }}, nodePort {{ .Values.ssh.service.nodePort }}{{ end }}).
+   Clone URLs use {{ .Values.ssh.user }}@{{ include "git-mcp.sshPublicHost" . }}:{{ include "git-mcp.sshPublicPort" . }}; make sure that address reaches the Service.
+   {{- if eq .Values.ssh.service.type "ClusterIP" }}
+   A ClusterIP Service is only reachable inside the cluster: use NodePort or LoadBalancer, or route TCP to it
+   from your ingress controller, to offer SSH to people outside the cluster.
+   {{- end }}
+   The SSH host keys are generated on first start and stored on the data volume.
+{{- end }}
+
+{{- if not .Values.ingress.enabled }}
+
+No Ingress was created. To try it locally:
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "git-mcp.fullname" . }} 3000:{{ .Values.service.port }}
+(BASE_URL must still match the address your browser uses.)
+{{- end }}
+
+Back up the data volume ({{ include "git-mcp.claimName" . }}) together with the Secret {{ $secretName }}: the
+volume holds the repositories, the database and the SSH host keys; the encryption key in the Secret is needed
+to read stored OIDC settings.

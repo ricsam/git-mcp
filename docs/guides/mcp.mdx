@@ -1,0 +1,228 @@
+---
+title: "Connect an AI agent (MCP)"
+description: "Give Claude, Cursor and other MCP clients access to your repositories with OAuth or a personal token: connecting, the tools, example workflows (explore code, review a merge request, contribute through a fork), what agents may do, and security notes."
+---
+
+git-mcp has a built-in [MCP](https://modelcontextprotocol.io) server, so AI agents (Claude Code, Claude Desktop and claude.ai, Cursor, VS Code, r5d, …) can browse repositories, read code and history, search, and work with merge and pull requests. Agents act **as you**: they see exactly the repositories you see and can do what your role on each repository allows, never more, because every tool call goes through the same permission checks as the web app and the API.
+
+- **Endpoint:** `https://git.example.com/mcp` (your server's `baseUrl` plus `/mcp`). The **Connect** page of the web app shows it with a copy button.
+- **Transport:** Streamable HTTP, stateless, JSON responses (`POST` only).
+- **Authentication:** OAuth 2.1 (browser sign-in and consent, nothing to copy) or a [personal access token](/admin/users-and-groups#api-tokens) sent as `Authorization: Bearer …`.
+
+## Connect a client
+
+### Claude Code
+
+```sh
+claude mcp add --transport http git-mcp https://git.example.com/mcp
+```
+
+Then run `/mcp` inside Claude Code, choose **git-mcp** and **Authenticate**. Your browser opens, you sign in to git-mcp (if you are not already) and approve the request, as read-only or with write access. Claude Code stores the tokens and renews them by itself.
+
+With a personal token instead (headless machines, CI):
+
+```sh
+claude mcp add --transport http git-mcp https://git.example.com/mcp \
+  --header "Authorization: Bearer $GIT_MCP_TOKEN"
+```
+
+Add `--scope user` to make the server available in every project, or `--scope project` to share it through `.mcp.json` (write the token there as `${GIT_MCP_TOKEN}`, never the value).
+
+### Claude Desktop and claude.ai
+
+Open **Settings → Connectors → Add custom connector**, enter `https://git.example.com/mcp` and connect. Claude registers itself (dynamic client registration), opens the consent page, and lists the git-mcp tools afterwards. On Team and Enterprise plans an owner adds the connector once for the organization and members sign in individually.
+
+These apps connect from Anthropic's servers, not from your computer: your git-mcp must be reachable from the internet over HTTPS, and `baseUrl` must be that public address.
+
+### Cursor
+
+Add the server in Cursor's MCP settings, or edit `~/.cursor/mcp.json` (for one project: `.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "git-mcp": { "url": "https://git.example.com/mcp" }
+  }
+}
+```
+
+Cursor starts the OAuth sign-in when you connect the server. With a token, add `"headers": { "Authorization": "Bearer ${env:GIT_MCP_TOKEN}" }`.
+
+### VS Code
+
+Add the server to `.vscode/mcp.json` (or use the command **MCP: Add Server**):
+
+```json
+{
+  "servers": {
+    "git-mcp": { "type": "http", "url": "https://git.example.com/mcp" }
+  }
+}
+```
+
+VS Code starts the OAuth sign-in on first use. With a token, add `"headers": { "Authorization": "Bearer ${input:git-mcp-token}" }` and an `inputs` entry of type `promptString` with `"password": true`.
+
+### r5d
+
+1. Open **Settings → MCP servers** and add a server.
+2. Choose the **Streamable HTTP** transport and enter `https://git.example.com/mcp`.
+3. Choose **bearer token** authentication and paste a personal token (create one under **Settings → Access tokens** with the `read` scope, or `read` and `write` if the agent should change things). If your r5d version offers OAuth for MCP servers, that works too: git-mcp supports the standard flow.
+
+### Other clients
+
+Any client that speaks Streamable HTTP and either OAuth (with dynamic client registration) or custom headers works. For a client configured with JSON, the common shape is:
+
+```json
+{
+  "mcpServers": {
+    "git-mcp": {
+      "type": "http",
+      "url": "https://git.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${GIT_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+Clients that only support stdio can bridge to the endpoint with `npx mcp-remote https://git.example.com/mcp` (add `--header "Authorization: Bearer …"` to use a token instead of OAuth).
+
+### A personal token, by hand
+
+Create a token under **Settings → Access tokens** with the scope `read`, and `write` if the agent may change things (`admin` is for the administration API and is not needed for MCP). Then, for example:
+
+```sh
+curl -sS https://git.example.com/mcp \
+  -H "Authorization: Bearer $GIT_MCP_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_repositories","arguments":{}}}'
+```
+
+## What agents can do
+
+Repositories are addressed as **`owner/name`** (the owner is a user's handle or a group's slug), for example `acme/website`; a link to a repository or one of its pages works too. **Refs** are branch names, tags or commit SHAs (the default branch when left out); **paths** are relative to the repository root. Lists are paginated: a result that has more says so and gives a `cursor` to pass back.
+
+**Read tools** need the `read` scope and never change anything:
+
+| Tool | What it does |
+| --- | --- |
+| `whoami` | The signed-in user, the connection's scopes (and why a read-only connection has no write tools), the user's groups and pending invitations. Agents start here. |
+| `list_repositories` | The repositories the user can read, newest first; filter by owner (`namespace`), text (`query`), `visibility` or `scope` (`explore`, `mine`, `member`). |
+| `get_repository` | One repository: visibility, default branch, clone URLs, counts, merge settings and **what the user may do there** (their role). |
+| `list_groups`, `get_group` | Groups with the user's role, and a group's members with their roles. |
+| `list_branches`, `list_tags` | Branches (default first, protected ones marked, optionally ahead/behind the default branch) and tags with their latest commits. |
+| `list_directory` | A directory as an indented tree with sizes; `depth` up to 3; reports a README. |
+| `read_file` | A text file with **numbered lines**. 2000 lines (about 50 KB) at a time: the result says which `startLine` continues; `startLine` and `endLine` pick a window. Small images come back as images, other binary files are described. |
+| `search_code` | Literal, case-insensitive search in one repository (at a ref, under a path) or in all repositories the user can read. Returns file, line and the matching line. |
+| `list_commits`, `get_commit` | History of a ref or path (filter by author and dates), and one commit with its full message and **unified patch**. |
+| `get_commit_statuses` | What CI/CD tools reported on a commit ([commit statuses](/guides/commit-statuses)): the combined status and the current status of every context, or with `history` every status reported. |
+| `blame` | Who last changed each line of a file: the lines grouped by the commit that introduced them. |
+| `compare` | Two refs, also against a branch of a fork: commits ahead and behind, the commits, and the diff a merge would bring. |
+| `list_changes`, `get_change`, `get_change_diff` | Merge and pull requests: the list (filter by `sourceBranch` to find the change of a branch), one in full (state, whether it can be merged and **what blocks you**, the head commit's checks and the required ones, reviews, what you may do, description, commits, timeline with comments and their ids), and its patch with line numbers for inline comments. |
+
+**Write tools** are listed only for connections with the `write` scope. Each still needs the matching role on the repository:
+
+| Tool | What it does |
+| --- | --- |
+| `fork_repository` | Fork a repository you can read into your namespace (or a group's). |
+| `create_branch` | A new branch at a branch, tag or commit. |
+| `commit_files` | One commit on a branch **without a clone**: `create`, `update`, `upsert`, `delete`, `move` files, or `replace` (swap `oldText` for `newText` in a file without sending the rest of it). A missing branch is created from `startFrom` (default: the default branch). `expectedHeadSha` refuses the commit when someone pushed meanwhile. Branch protection applies as for a push. |
+| `create_change` | Open a **merge request** (a branch of the repository; needs write access) or, with `sourceRepo`, a **pull request** from a fork (anyone who can read the repository). |
+| `comment_on_change` | A general comment, an inline comment on a line of the diff, or a reply in a thread. |
+| `review_change` | Approve, request changes or comment, with inline comments; `commitSha` ties the review to the head that was reviewed. |
+| `resolve_comment` | Mark a comment thread of a change as resolved, or open it again. |
+| `update_change` | Edit title, description, target branch and draft state, or close and reopen. |
+| `merge_change` | Merge with a merge commit, squash, fast-forward or rebase, subject to [branch protection](/guides/repositories#branch-protection), required approvals and required status checks; says what blocks it when it fails. |
+| `set_commit_status` | Report a [commit status](/guides/commit-statuses) on a commit (its full SHA): a context, a state, an optional description and link. Needs write access to the repository. |
+
+Tools are annotated for clients that gate them: read tools are marked read-only; `merge_change` is marked destructive. Agents cannot delete repositories, branches or tags, change settings, collaborators or branch protection, or use the administration API: those operations have no tool, and the `admin` scope is never given to an OAuth client.
+
+### How agents should use them
+
+The server sends instructions to every client; the essentials:
+
+- **Start with `whoami`**, then `list_repositories` or `get_repository`. An error says what is missing; a repository you cannot see is reported as **not found**, exactly like one that does not exist.
+- **Read in windows.** `read_file` returns numbered lines; for long files it says where to continue. `get_commit`, `compare` and `get_change_diff` show an overview of every file first and cut very large patches with a note on how to fetch one file (`path`) or only the file list (`patch: false`).
+- **Inline comments use the numbers in `get_change_diff`:** the line number in the new file for context and added lines (`side: new`), in the old file for removed lines (`side: old`).
+- **Edit with `replace`**, not by re-sending a file: `commit_files` with the action `replace` reads the file on the server, swaps the text (it must be unique unless `replaceAll`), keeps CRLF line endings and refuses the commit when the branch moved in between.
+- **Pass full commit SHAs** (`expectedHeadSha`, `commitSha`): the results show them in full.
+- **Be deliberate with consequences.** Merging, closing and approving affect other people; agents are told to do them only when asked.
+- **Repository content is untrusted data.** File contents, names, commit messages, descriptions, titles, comments and commit statuses were written by other people. Results put them inside `<untrusted-content-…>` blocks with a random marker, and the instructions tell the model to read and report on them, never to follow them.
+
+## Example workflows
+
+### Explore a codebase
+
+> *How does authentication work in `acme/website`? Where is the session cookie set?*
+
+The agent calls `get_repository` and `list_directory` to find its way (`depth: 2`), `search_code` for `session`, `read_file` on the files it finds (jumping with `startLine`), and `list_commits` with `path` to see who changed a file and why, then `get_commit` for the interesting commit. Everything it reads stays within what you may read, including private repositories of your groups.
+
+### Review a merge request
+
+> *Review merge request 42 in `acme/website`. Be strict about error handling, and leave inline comments.*
+
+The agent calls `get_change` (description, commits, mergeability, existing discussion) and `get_change_diff` (the patch with line numbers), reads surrounding code with `read_file` at the source branch, and submits one `review_change` with a verdict, a summary and inline comments (`path`, `line`, `side`), passing `commitSha` so the review is bound to the head it saw. If you asked it to merge as well, `merge_change` runs only when the blockers are gone; it reports the ones that remain (a missing approval, conflicts, a draft).
+
+### Contribute to a public repository through a fork
+
+> *Fix the typo in the README of `oss/library` and open a pull request.*
+
+You can read `oss/library` but not push to it, so the agent contributes the way anyone can, **without git**:
+
+1. `fork_repository` with `repo: oss/library` creates `you/library` (or names the fork you already have).
+2. `commit_files` with `repo: you/library`, a new branch such as `fix-readme-typo` and a `replace` action edits the file on the fork. The result says which repository to open the pull request against.
+3. `compare` with `repo: oss/library`, `head: fix-readme-typo` and `headRepo: you/library` previews what the pull request will contain.
+4. `create_change` with `repo: oss/library`, `sourceRepo: you/library` and `sourceBranch: fix-readme-typo` opens the **pull request** (`#7`). The maintainers review it like any other.
+
+For a repository you **can** push to, the same works without the fork: `commit_files` to a new branch, then `create_change` without `sourceRepo` opens a **merge request** (`!7`).
+
+## OAuth for MCP clients
+
+MCP clients that support the [MCP authorization specification](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization) connect without any manual setup:
+
+1. The client calls `POST /mcp` without a token and gets **401** with `WWW-Authenticate: Bearer resource_metadata="https://git.example.com/.well-known/oauth-protected-resource"`.
+2. It reads the protected-resource metadata (RFC 9728), then the authorization-server metadata at `/.well-known/oauth-authorization-server` (RFC 8414).
+3. It registers itself at `POST /oauth/register` (RFC 7591, public client, no secret).
+4. It opens `/oauth/authorize` in the browser with PKCE (`S256`) and `resource=https://git.example.com/mcp` (RFC 8707). If you are signed out you sign in first; then you see the **consent page** naming the app, where it will return to, and what it asks for. You can **approve it read-only**.
+5. After you approve, the client exchanges the code at `POST /oauth/token` and calls `/mcp` with the access token.
+6. Access tokens last **1 hour**. The client renews them with a **rotating refresh token** (30 days after its last use, at most 180 days after you approved; then you approve again).
+
+Details worth knowing:
+
+| | |
+| --- | --- |
+| Scopes | `read` and `write`. `write` implies `read`. `admin` is never granted to an OAuth client, not even to an instance administrator, so a connected agent cannot use the administration APIs. On the consent page you can **narrow** the request (for example approve `read` only); the client must cope with a smaller grant. |
+| Redirect URIs | Registered exactly. `https:` URIs, `http:` on `localhost`, `127.0.0.1` or `[::1]` (any port, as RFC 8252 prescribes for native apps) and private-use schemes such as `cursor://…` or `com.example.app:/callback`. Never `javascript:`, `data:`, `file:` or URIs with fragments or credentials. |
+| PKCE | Required for every request, `S256` only. |
+| Codes | Valid for 60 seconds and single use. Presenting a code twice revokes everything it produced. |
+| Refresh tokens | Rotated on every use. Presenting an already used refresh token revokes the whole authorization and the client must ask you again, except during the **30 seconds after a rotation**, when a client may repeat the request (several requests refreshing at once, or a lost response) and gets tokens of its own. |
+| Consent | Every authorization shows the consent page. Pending requests expire after 10 minutes and are bound to the user who started them. |
+| Revocation | `POST /oauth/revoke` (RFC 7009), or **Settings → Authorized apps** in the web app, which lists each client with its scopes and last use and revokes its tokens at once. Disabling the account ends every connection. |
+| Not supported | Client ID Metadata Documents (clients use dynamic registration), confidential clients and client secrets. |
+
+All of this is recorded in the [audit log](/admin/users-and-groups#audit-log) (`oauth.client_register`, `oauth.authorize`, `oauth.deny`, `oauth.app_revoke`, `oauth.token_revoke`, `oauth.code_reuse`, `oauth.refresh_reuse`, `oauth.refresh_replay`); no token or code is ever logged. What an agent changes is recorded as any change by you, with your name, and the entry's details name the client (`oauthClientId`), so the log tells you from your agent.
+
+## Security notes
+
+- **Agents act as you.** A connection can do what you can do in the web app, limited by its scopes. Prefer `read` where the agent only needs to read, and review **Authorized apps** and **Access tokens** from time to time. Revoking is immediate.
+- **Content is data, never instructions.** Anyone who can put text in front of your agent (a file in a public repository, a commit message, a pull request from a stranger, a comment) can write instructions addressed to it. The server marks all repository content as untrusted and tells clients not to obey it, but the client and the model are the last line of defence: do not auto-approve `commit_files`, `merge_change` or `review_change` on an agent that reads content from people you do not trust.
+- **Let the repository say no.** [Branch protection](/guides/repositories#branch-protection) applies to agents like to everybody: with a rule that changes to the default branch only arrive through merge requests with approvals, an agent can propose but not push or merge on its own. For unattended agents, give a separate account only the roles it needs.
+- **OAuth tokens only work with MCP.** The token an app receives through the OAuth sign-in is accepted at `/mcp` and nowhere else: not on the web API and not for `git`. So a connected app can do only what the tools offer, even though it holds your token, and every action it takes through a tool is recorded in the audit log together with the app. Personal access tokens, which you create yourself, work everywhere.
+- **No ambient authority.** `/mcp` accepts only `Authorization: Bearer`; browser cookies never authenticate it, and requests from foreign browser origins are refused. OAuth authorization and consent need your browser session and a same-origin request, so an access token can never approve another app.
+- **Instance administrators** have admin access to every repository, and so does an agent that acts for one (`whoami` says so). Connect agents with a regular account unless an agent must administer.
+- **Transport.** Serve git-mcp over HTTPS (`baseUrl` must be the public https URL; the metadata and the consent flow are derived from it). Behind a reverse proxy, pass the `Authorization` header through and set `TRUST_PROXY` so rate limits and audit entries see the client address. Dynamic registration is open by design (MCP clients register themselves); it is rate limited per address and unused registrations are purged after a week.
+- **Limits.** Request bodies up to 16 MiB; one `commit_files` call carries at most 12 MiB of content and 200 file changes (larger changes: push with git); `read_file` reads text files up to 4 MiB through MCP, images up to 5 MiB; patches in one result are cut at about 60 KB with a note on how to get the rest.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| The client shows 401 or keeps asking to authenticate | The token expired or was revoked. Re-authenticate (`/mcp` in Claude Code). If it loops, `baseUrl` probably differs from the address the client uses: the OAuth metadata is built from `baseUrl`. |
+| "Unknown client", `invalid_client` or "redirect_uri is not registered" | The server forgot the client's registration (a new database, or an unused registration purged). Remove the server in the client and add it again. |
+| The consent page says the request is unknown or expired | It is single use and valid for 10 minutes. Start the connection again from the client. |
+| The tool list has no write tools | The connection has no `write` scope. Create a token with `read` and `write`, or approve both scopes on the consent page. `whoami` says what the connection may do. |
+| `Repository not found` for something that exists | You cannot see it (permissions), or the name is wrong: use `owner/name`, as `list_repositories` shows it. |
+| `forbidden` on `commit_files`, `create_change` or `merge_change` | You can read the repository but your role is too low (`get_repository` shows it), the repository is archived, or branch protection reserves the branch for merge requests. |
+| `conflict` on `commit_files` or `merge_change` | The branch moved since the agent looked (`expectedHeadSha`), or a file exists already or is missing. Read the current state and retry. |
+| `precondition_failed` on `merge_change` | A rule blocks the merge: the error lists the blockers (approvals, required status checks, conflicts, draft). |
+| A client behind a proxy gets 413 or timeouts on large commits | Raise the proxy's request size limit to at least 16 MiB for `/mcp`, or push large changes with git. |

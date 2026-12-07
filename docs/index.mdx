@@ -1,0 +1,44 @@
+---
+title: "git-mcp"
+description: "Self-hosted Git service with users and groups, private, internal and public repositories, merge and pull requests, git over HTTPS and SSH, and an MCP server for AI agents."
+---
+
+git-mcp is a Git service you run yourself, built for teams and for the AI agents that work with them. People use the web app and `git`; agents connect through the built-in [MCP](https://modelcontextprotocol.io) server. Everyone sees exactly the repositories they may see, with the same permissions.
+
+It runs as a single container with one persistent volume, installed with a Helm chart.
+
+## What it does
+
+- **Namespaces**: every user and every group owns a namespace, so repositories live at `https://git.example.com/<user-or-group>/<repository>`.
+- **Groups with roles**: groups have administrators; a member's role in a group (read, write, maintain or admin) applies to every repository of the group.
+- **Visibility**: repositories are *private* (only people with a role), *internal* (everyone signed in) or *public* (everyone, including anonymous visitors).
+- **Invitations**: invite people to private repositories, or share a repository with a whole group.
+- **Git over HTTPS and SSH**: clone, fetch and push with personal access tokens or SSH keys; deploy keys give automation access to one repository.
+- **Merge requests and pull requests**: members open **merge requests** from branches of the repository. Anyone who can read a repository (every signed-in user, for public ones) forks it and opens a **pull request** from the fork. Both get reviews, inline comments, approvals and branch protection, and merge by merge commit, squash, fast-forward or rebase.
+- **Commit statuses**: CI/CD tools report the results of builds, tests and deployments on commits; they show next to commits, branches and merge requests, and branch protection can require them before merging. See [Commit statuses](/guides/commit-statuses).
+- **AI agents**: Claude, Cursor and other MCP clients sign in with OAuth (or a personal token), browse the repositories their person can see, read code and history, and open, review and merge changes.
+- **Administration**: the first account is the administrator. Administrators configure single sign-on (any OpenID Connect provider), manage users and groups, and set instance-wide rules.
+
+## How access works
+
+| Who | What they get on a repository |
+| --- | --- |
+| The user who owns the namespace | Admin |
+| A member of the group that owns the namespace | Their group role: read, write, maintain or admin |
+| A collaborator (invited) | The role they were invited with |
+| A member of a group the repository is shared with | The share's role |
+| Anyone **signed in** | Read, when the repository is *internal* or *public* |
+| **Anyone**, signed in or not | Read, when the repository is *public* |
+| An instance administrator | Admin, on every repository |
+
+The highest of these applies. See [Repositories and access](/guides/repositories) for what each role allows.
+
+## Where to start
+
+| You want to | Read |
+| --- | --- |
+| Try it on a Kubernetes cluster in a few minutes | [Quickstart](/quickstart) |
+| Install it for real | [Installation](/installation), [Configuration](/configuration), [SSH access](/ssh-access) |
+| Keep it running | [Operations](/operations) (backups, monitoring, storage), [Upgrades](/upgrades), [Troubleshooting](/troubleshooting) |
+| Set up sign-in and people | [Users, groups and roles](/admin/users-and-groups), [Single sign-on](/admin/oidc), [Instance settings](/admin/settings) |
+| Use it | [Repositories and access](/guides/repositories), [Git over HTTPS](/guides/git), [SSH keys](/guides/ssh), [Merge and pull requests](/guides/merge-requests), [Connect an AI agent](/guides/mcp) |

@@ -1,0 +1,73 @@
+---
+title: "Troubleshooting"
+description: "Common problems when installing and running git-mcp, and how to fix them."
+---
+
+Start with the pod's status, events and logs:
+
+```sh
+kubectl -n git-mcp get pods,pvc,svc
+kubectl -n git-mcp describe pod -l app.kubernetes.io/instance=git-mcp
+kubectl -n git-mcp logs deployment/git-mcp
+```
+
+## Installing
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `helm install` fails: `baseUrl is required` or `baseUrl must be an http(s) origin without path, query or credentials` | Set `baseUrl` to the public origin only, for example `https://git.example.com` (no `/path`, no trailing parts). |
+| `helm install` fails: `ingress.hosts must list at least one host` | With `ingress.enabled: true`, add at least one `ingress.hosts[].host`. |
+| The pod stays `Pending` | Usually the volume: `kubectl -n git-mcp describe pvc git-mcp`. Without a default StorageClass, set `persistence.storageClass`. |
+| The pod restarts; the log says `BASE_URL must use https in production` | Use an `https` `baseUrl` (only `localhost` may use `http`). |
+| The log says `SETTINGS_ENCRYPTION_KEY must be base64 for exactly 32 bytes` | Your own Secret (`secrets.existingSecret`) has a wrong key. Generate one with `openssl rand -base64 32`. |
+| The log says `git 2.40 or newer is required` | You run a custom image with an old git. Use the published image, or install git 2.40 or newer in yours. |
+| `/setup` asks for a claim token | That is the setup token: `kubectl -n git-mcp get secret git-mcp -o jsonpath='{.data.SETUP_TOKEN}' \| base64 -d`. |
+| Every render with Argo CD (or `helm template`) produces new keys | Those tools can't read the existing Secret. Use [`secrets.existingSecret`](/installation#secrets). |
+
+## Git over HTTPS
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `git` asks for a password and rejects yours | Use a personal access token as the password (**Settings → Access tokens**); account passwords and single sign-on don't work for `git`. The user name is ignored. See [Git over HTTPS](/guides/git). |
+| `fatal: repository '…' not found` | The repository doesn't exist, or you can't see it. For private repositories, check that `git` sends your token (a credential helper may still hold an old one: `git credential reject`). |
+| Push fails with `403` and *You need write access* | Your role on the repository is read, or the token lacks the *write* scope. |
+| Push rejected with `remote: Branch main is protected…` | A branch protection rule applies: push to another branch and open a merge request. See [Merge and pull requests](/guides/merge-requests). |
+| Push fails with **413 Request Entity Too Large**, `RPC failed; HTTP 413` or `the remote end hung up unexpectedly` | A proxy limits request size. Raise it (ingress-nginx: `nginx.ingress.kubernetes.io/proxy-body-size: "0"`), or push over SSH. CDNs such as Cloudflare cap bodies at 100 MB; push large histories in smaller steps or over SSH. |
+| Push fails with `pack exceeds maximum allowed size` | The push is larger than the instance setting **Largest push**. |
+| Large clones or pushes break off | Raise the proxy's read and send timeouts to several minutes and turn off request buffering. |
+| Clone URLs or sign-in links point to the wrong address | `baseUrl` must be exactly the address in the browser, including `https` and any port. |
+
+## Git over SSH
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `Connection refused` or a timeout | SSH isn't reachable from outside the cluster yet. See [SSH access](/ssh-access). |
+| `Permission denied (publickey)` | The key `ssh` offers isn't registered. Add it under **Settings → SSH keys**; check which key `ssh -v` offers. Disabled accounts are refused too. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` | The server's host keys changed, for example after a reinstall without restoring `/data/ssh`. Compare the fingerprints on the **Connect** page, then `ssh-keygen -R <host>` (with the port: `ssh-keygen -R '[host]:2222'`). |
+| SSH clone URLs show the wrong host or port | Set `ssh.publicHost` and `ssh.publicPort` to what people connect to. |
+| The web app shows no SSH clone URLs | `ssh.enabled` is `false`. |
+
+## Using it through a proxy
+
+| Symptom | Cause and fix |
+| --- | --- |
+| Many people are told "Too many attempts" at once, or the audit log shows only the proxy's address | Client addresses come from `X-Forwarded-For` only when `config.trustProxy` is set. Behind a CDN and an ingress, set it to `2`. |
+| An MCP client can't connect or keeps asking to sign in | It needs the `https` URL `https://git.example.com/mcp`, and the proxy must pass the `Authorization` header through. See [Connect an AI agent](/guides/mcp). |
+
+## Sign-in
+
+| Symptom | Cause and fix |
+| --- | --- |
+| The identity provider reports a redirect URI mismatch | Register exactly `baseUrl/api/auth/oidc/callback` with the provider. |
+| "Sign-in failed" messages after single sign-on | See [Single sign-on](/admin/oidc): the message names the reason, such as an unverified email, a domain that is not allowed, or signup being off. |
+| Nobody can sign in as an administrator | [Recover administrator access](/operations#recover-administrator-access). |
+| Single sign-on stopped working after a restore | The restore used a different encryption key, so the stored client secret can't be read. Enter the client secret again under **Administration → Authentication**. |
+
+## Repositories and changes
+
+| Symptom | Cause and fix |
+| --- | --- |
+| A merge request can't be merged: *conflicts* | The branch conflicts with the target branch. Merge or rebase the target into it locally, resolve the conflicts and push; the merge request updates by itself. |
+| *Merge* is disabled with a list of reasons | The merge box names them: required approvals, a draft, your role below the protection's merge role, or no allowed merge method that works. |
+| An HTML or SVG file shows its source instead of rendering | By design: files that could run scripts are never rendered on the git-mcp address. Download them, or view them raw. |
+| A renamed user or group broke old URLs and remotes | Namespaces are part of the URL. Update remotes: `git remote set-url origin https://git.example.com/<new>/<repo>.git`. |

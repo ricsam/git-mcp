@@ -1,0 +1,137 @@
+# Browser-visible origin, e.g. https://git.example.com (required, https unless localhost).
+baseUrl: ""
+
+image:
+  repository: ghcr.io/ricsam/git-mcp
+  # Defaults to the chart appVersion (CI publishes that tag from the matching v* git tag).
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# The image is public; set pull secrets only for a private mirror, e.g. [{name: my-registry}].
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+secrets:
+  # Name of an existing Secret holding the keys below. When empty the chart creates
+  # a Secret with a random encryption key and setup token once and keeps them across
+  # upgrades (and, with keep: true, across uninstall).
+  existingSecret: ""
+  keys:
+    encryptionKey: SETTINGS_ENCRYPTION_KEY
+    setupToken: SETUP_TOKEN
+  # Generated Secret only: annotate with helm.sh/resource-policy: keep.
+  keep: true
+  # Generated Secret only: also generate a setup claim token (required to create the first admin).
+  generateSetupToken: true
+
+config:
+  # Trust X-Forwarded-For (only behind a trusted reverse proxy / ingress): true (one hop) or a number of hops.
+  trustProxy: true
+
+# Git over SSH. The server listens on containerPort inside the pod; clients reach it through the SSH Service
+# below (or your own load balancer / TCP proxy). Disable it to offer git over HTTPS only.
+ssh:
+  enabled: true
+  containerPort: 2222
+  # Host and port shown in clone URLs. publicHost defaults to baseUrl's host name; publicPort to service.port.
+  # Port 22 gives scp-style URLs (git@host:owner/repo.git), other ports ssh://git@host:port/owner/repo.git.
+  publicHost: ""
+  publicPort: null
+  # User name shown in clone URLs (any user name is accepted; people are identified by their key).
+  user: git
+  service:
+    # ClusterIP (reach it through your own TCP proxy), NodePort or LoadBalancer.
+    type: ClusterIP
+    port: 22
+    # NodePort services only; empty lets Kubernetes choose.
+    nodePort: null
+    annotations: {}
+    loadBalancerIP: ""
+    loadBalancerSourceRanges: []
+    # Local keeps the client's source address (and avoids an extra hop) on NodePort/LoadBalancer services.
+    externalTrafficPolicy: ""
+
+# Extra container env entries (list of EnvVar).
+extraEnv: []
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts: []
+  #  - host: git.example.com
+  #    paths:
+  #      - path: /
+  #        pathType: Prefix
+  tls: []
+  #  - secretName: git-tls
+  #    hosts: [git.example.com]
+
+persistence:
+  # Use an existing PVC instead of creating one.
+  existingClaim: ""
+  size: 20Gi
+  # Empty uses the cluster default. Name it explicitly on clusters with several
+  # default storage classes.
+  storageClass: ""
+  accessMode: ReadWriteOnce
+  annotations: {}
+  # Annotate the created PVC with helm.sh/resource-policy: keep.
+  keep: true
+
+networkPolicy:
+  enabled: false
+  # Ingress peers allowed to reach the HTTP port (NetworkPolicyPeer list). Empty allows all sources.
+  ingressFrom: []
+  # Ingress peers allowed to reach the SSH port when ssh.enabled. Empty allows all sources.
+  sshFrom: []
+  # Restrict egress? OIDC sign-in needs outbound HTTPS to your identity provider, so egress is open by default.
+  egress: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 2Gi
+
+# Pushes in progress get up to 30 s to finish when the pod stops; keep this above that.
+terminationGracePeriodSeconds: 60
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+probes:
+  liveness:
+    initialDelaySeconds: 10
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    initialDelaySeconds: 3
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3

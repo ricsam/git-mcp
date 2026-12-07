@@ -1,0 +1,227 @@
+---
+title: "Git over HTTPS"
+description: "Clone, fetch and push over HTTPS with personal access tokens: scopes, credential helpers, public repositories, the rules a push is checked against and their messages, large pushes behind proxies, and troubleshooting."
+---
+
+Every repository can be cloned over HTTPS at
+
+```text
+https://git.example.com/<owner>/<repository>.git
+```
+
+where `<owner>` is a user's handle or a group's slug. The address is your server's `baseUrl`; the `.git` at the end is optional and names are not case-sensitive. The repository page shows the exact URL with a copy button, and **Connect** in the web app has the same instructions for your server. Git over SSH, with SSH keys, is described in [SSH keys](/guides/ssh).
+
+## Sign in with a personal access token
+
+Git signs in with HTTP Basic authentication, and the **password is a personal access token**. The user name is ignored, so your handle works as well as anything else. Your account password and single sign-on do not work for `git`, and neither does a browser session.
+
+<Steps>
+  <Step title="Create a token">
+    Open **Settings → Access tokens** and create one. Every token can **read**; tick **write** if it should be able to push. The `admin` scope is for administration APIs and is not needed for git. Give each machine or script its own token and an expiry, so one that leaks can be revoked on its own.
+  </Step>
+  <Step title="Copy it">
+    The token starts with `gmp_` and is shown once.
+  </Step>
+  <Step title="Clone and give it as the password">
+    ```sh
+    git clone https://git.example.com/acme/website.git
+    # Username: your handle (anything works)
+    # Password: gmp_…
+    ```
+  </Step>
+</Steps>
+
+| Scope | Lets `git` |
+| --- | --- |
+| `read` | clone, fetch, pull and `ls-remote`, on every repository you can read |
+| `write` | push, on every repository where you have the write role or better |
+
+A token never gives more than you have. Pushing needs the `write` scope **and** the write [role](/guides/repositories) on the repository (or a group role that includes it); a token with only `read` can fetch but not push, whatever your role. Disabling a user, or deleting or expiring a token, takes effect with the next request.
+
+## Remember the token
+
+Let git remember the token after the first sign-in with a credential helper:
+
+| Where | Command |
+| --- | --- |
+| macOS | `git config --global credential.helper osxkeychain` |
+| Windows, and Git Credential Manager anywhere | `git config --global credential.helper manager` (the default with Git for Windows) |
+| Linux with a keyring | `git config --global credential.helper libsecret` (needs `git-credential-libsecret`) |
+| Any system, in memory for a while | `git config --global credential.helper 'cache --timeout=28800'` |
+| Any system, in the plain-text file `~/.git-credentials` | `git config --global credential.helper store` |
+
+To use a helper for this server only, scope the setting to its address: `git config --global credential.https://git.example.com.helper osxkeychain`.
+
+If git rejects a stored token (it expired or was revoked), it forgets it and asks again. To forget one yourself: `printf 'protocol=https\nhost=git.example.com\n\n' | git credential reject`.
+
+### Scripts and CI
+
+Give the token to git through the environment, so it never appears in a URL, a remote or a process list. A credential helper that prints it does that:
+
+```sh
+export GIT_MCP_TOKEN=gmp_…   # from your CI system's secret store
+
+git -c credential.helper='!f() { echo username=git; echo "password=$GIT_MCP_TOKEN"; }; f' \
+  clone https://git.example.com/acme/website.git
+```
+
+Put the same helper in `git config --global` once in the job to use it for every git command that follows. For a throwaway checkout, `git clone https://git:$GIT_MCP_TOKEN@git.example.com/acme/website.git` is shorter, but the token is then stored in the clone's `.git/config` and can show up in logs.
+
+For automation that only needs to read one repository, a read-only **deploy key** over SSH is often a better fit than a token tied to a person: see [SSH keys](/guides/ssh).
+
+## Public repositories need no account
+
+Anyone can clone and fetch a **public** repository without credentials:
+
+```sh
+git clone https://git.example.com/acme/open.git
+```
+
+Pushing always needs a token. **Internal** repositories can be read by every signed-in user, so they need a token too; **private** ones only by the people who have a role on them. When an administrator turns off public repositories ([Instance settings](/admin/settings)), public repositories behave like internal ones and need a token.
+
+A repository you may not see answers like one that does not exist (`Repository not found`), and anonymous callers are asked to sign in for both, so nobody can find out which private repositories exist.
+
+## Clone and fetch
+
+Everything git offers over HTTPS works as usual:
+
+```sh
+git fetch origin                                    # new commits
+git pull --ff-only
+git clone --depth 1 https://git.example.com/acme/website.git            # shallow
+git clone --filter=blob:none https://git.example.com/acme/website.git   # partial: files on demand
+git ls-remote https://git.example.com/acme/website.git                  # branches and tags
+```
+
+The server speaks git's smart HTTP protocol in all versions, version 2 included (the default of current git), so clients from git 1.6.6 onward work. The old "dumb" HTTP protocol is not offered.
+
+Merge requests and pull requests keep their latest commit under server-managed refs, so you can look at one locally. A clone does not copy them; fetch the one you want:
+
+```sh
+git fetch origin refs/merge-requests/12/head:mr-12     # merge request 12
+git fetch origin refs/pull/7/head:pr-7                 # pull request 7
+git switch mr-12
+```
+
+These refs are read-only: pushing to them is refused.
+
+## Push
+
+```sh
+git push origin main
+git push -u origin feature/login        # a new branch, remembered as upstream
+git push origin v1.2.0                  # a tag
+git push origin --delete old-branch
+```
+
+Only **branches** (`refs/heads/*`) and **tags** (`refs/tags/*`) can be pushed. A push needs the write role (see [Repositories and access](/guides/repositories)) and a token with the `write` scope. Without write access, [fork](/guides/repositories) the repository, push to your fork and open a pull request ([Merge and pull requests](/guides/merge-requests)).
+
+**The first push into an empty repository** picks its default branch: the repository's default branch if you push a branch of that name, otherwise the first of `main`, `master`, `trunk` and `develop` that you pushed, otherwise the first branch you push. A maintainer can change it later in the repository's settings.
+
+A push is **all or nothing**: if any one of its branches or tags is refused, none of them are updated and nothing of the push is kept on the server.
+
+### What a push is checked against
+
+| Rule | Message |
+| --- | --- |
+| You need the write role | `You need write access to push to this repository (your access: read)` |
+| The token needs the write scope | `This access token lacks the write scope: create a token with the write scope to push` |
+| Archived repositories are read-only | `This repository is archived and read-only` |
+| Only branches and tags can be pushed | `refs/pull/1/head cannot be pushed: only branches (refs/heads/*) and tags (refs/tags/*) can` |
+| Branch names must be valid | `Invalid branch name "-x": Name cannot start with a dash` |
+| The default branch can never be deleted | `The default branch main cannot be deleted` |
+| A protected branch that nobody may push to | `Branch main is protected: changes must be merged through a merge or pull request` |
+| A protected branch needs a higher role to push | `Branch release/1.0 is protected by release/*: pushing requires the maintain role` |
+| Force pushes are refused on protected branches unless the rule allows them | `Branch main is protected: force pushes are not allowed` |
+| So are deletions | `Branch release/1.0 is protected by release/*: it cannot be deleted` |
+| Tags can be created with write access; moving or deleting them needs maintain | `Only maintainers can move or delete tags` |
+
+The first three arrive before git uploads anything: git shows the text as `remote: …` followed by `The requested URL returned error: 403`. The others come after the upload, from the server's check of the whole push, and look like this:
+
+```text
+remote: git-mcp: Branch main is protected: changes must be merged through a merge or pull request
+To https://git.example.com/acme/website.git
+ ! [remote rejected] main -> main (pre-receive hook declined)
+error: failed to push some refs to 'https://git.example.com/acme/website.git'
+```
+
+A *force push* is any update to a branch that does not keep the old commits (after `git commit --amend`, `git rebase` or `git reset`, then `git push --force`). Branch protection rules, and what each role may do on a protected branch, are explained in [Repositories and access](/guides/repositories). To change a protected branch, push your work to another branch and open a merge request.
+
+After a push the server updates the merge requests and pull requests that use the branches you pushed: they get the new commits, and approvals can be dismissed when the protection rule says so ([Merge and pull requests](/guides/merge-requests)).
+
+### Pushes that rewrite or remove history are audited
+
+Administrators can see who rewrote or removed history in **Administration → Audit log** ([Users, groups and roles](/admin/users-and-groups#audit-log)). Two actions are recorded for pushes, once per push however many refs it touches:
+
+| Action | When |
+| --- | --- |
+| `repo.push.force` | A branch was updated without keeping its old commits (a force push), or a tag was moved. |
+| `repo.ref.delete` | A branch or tag was deleted. |
+
+The entry names the repository and lists the refs with their old and new commit (up to 50; larger pushes also say how many refs there were), who did it (a person, or a deploy key with its title), whether it came over HTTPS or SSH, which access token (over HTTPS) or SSH key (over SSH) it used and the client address. A push that does both leaves one entry of each kind. Ordinary pushes (new branches, new tags, fast-forwards) are not recorded, and neither are pushes that were refused. Branches, tags and commits made in the web app, through the API or by an AI agent are recorded as `repo.branch.create`, `repo.branch.delete`, `repo.tag.create`, `repo.tag.delete` and `repo.commit` (with the agent's client in the entry), see [Repositories](/guides/repositories#audit-log).
+
+### Large files
+
+git-mcp stores files as ordinary git objects and does not include a Git LFS server: LFS pointer files are stored like any other small file. Large binaries work, within the limits below.
+
+## Large pushes, proxies and timeouts
+
+A `git push` over HTTPS is one request that carries everything the server does not have yet, so a large push is a large upload. It must fit through every limit on the way:
+
+- **The server**: the instance setting **Largest push** (2 GiB unless changed, [Instance settings](/admin/settings)) limits a single push. A bigger one stops with `remote: fatal: pack exceeds maximum allowed size` and nothing is stored. Push the history in several steps: `git push origin <older-commit>:refs/heads/main` first, then the rest.
+- **A reverse proxy**: many proxies refuse large request bodies by default. With ingress-nginx set the annotations `nginx.ingress.kubernetes.io/proxy-body-size: "0"` and `nginx.ingress.kubernetes.io/proxy-request-buffering: "off"`; with plain nginx `client_max_body_size 0;`, `proxy_request_buffering off;` and `proxy_http_version 1.1;`. Buffering a whole push in the proxy first is slow and needs as much disk as the push is large. The error is `RPC failed; HTTP 413`.
+- **A CDN**: Cloudflare, for example, accepts request bodies of at most 100 MB on its Free and Pro plans (more on Business and Enterprise), and other CDNs have limits of their own. Larger pushes need a path around the CDN, or **SSH**, which has no such limit ([SSH keys](/guides/ssh), [SSH access](/ssh-access)).
+- **Timeouts**: the server sends keep-alive packets while it checks a large push or prepares a large fetch, so ordinary proxy timeouts (a minute) are enough for requests that are not buffered. Raise the read and send timeouts to several minutes when the proxy does buffer them.
+
+Some proxies and clients struggle with HTTP/2 for long uploads (`HTTP/2 stream … was not closed cleanly`, `curl 92`, `curl 55`). Telling git to use HTTP/1.1 works around that: `git config --global http.version HTTP/1.1`.
+
+Operators find the installation side of this in [Installation](/installation#tls-proxies-and-client-addresses).
+
+## When the server is busy
+
+Every clone, fetch and push (and `git archive --remote` over SSH) runs a `git` process on the server, so the server limits how many run at once: `GIT_MAX_CONCURRENCY` in total (32 unless changed), shared by HTTPS and SSH, and `GIT_MAX_CONCURRENCY_PER_CLIENT` for each client (8). An operation that finds no room is **refused at once** instead of waiting in a queue, so an overloaded server stays responsive. Over HTTPS the answer is `503 Service Unavailable` with `Retry-After: 5`, and git prints the reason; over SSH the same text is printed and the command exits with status 1:
+
+| Limit | What you see |
+| --- | --- |
+| The whole server | `The server is busy: too many git operations are running at once. Try again in a few seconds.` |
+| You, signed in | `You already have 8 git operations running, the most the server allows at once. Wait for one to finish and try again.` |
+| Your address, not signed in | `Too many git operations are running from your address (at most 8 at once without signing in). Wait for one to finish and try again, or sign in with a personal access token.` |
+| Anonymous requests together | `The server is busy with anonymous requests. Try again in a few seconds, or sign in with a personal access token.` |
+
+A *client* is the signed-in person (all their tokens and SSH keys together) or the deploy key; people who are not signed in count per remote address (an IPv6 address by its /64 network). Anonymous requests, such as clones of public repositories, may use at most three quarters of the slots (rounded down, and at least one slot always stays free for signed-in people when there are two or more), so a flood of them cannot lock signed-in people out. Someone who may not read a repository still gets the usual "not found" or sign-in answer, never the busy one.
+
+Git does not retry by itself. Scripts that clone many repositories in parallel should limit their parallelism and retry after a few seconds, or sign in with a token (which gives them a share of their own):
+
+```sh
+for attempt in 1 2 3 4 5; do
+  git clone https://git.example.com/acme/website.git && break
+  sleep 5
+done
+```
+
+**Operators**: every refusal is logged as `git: refused … with 503: …` with the numbers behind it and the setting that decided (at most one line per kind of refusal every 10 seconds, with a count of the refusals in between). If you see them regularly and the server has CPU and memory to spare, raise `GIT_MAX_CONCURRENCY` (and `GIT_MAX_CONCURRENCY_PER_CLIENT` for CI systems that share one account or address); see [Configuration](/configuration#environment-variables). Behind a proxy, `TRUST_PROXY` must be set correctly, or every anonymous client looks like the proxy ([TLS, proxies and client addresses](/installation#tls-proxies-and-client-addresses)). Only these git operations are counted: browsing, downloads from the web app and the API are not.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `remote: Invalid credentials: use a personal access token as the password`, then `fatal: Authentication failed` | The password was not a valid token: an account password, a token that was revoked or expired, or one that was mistyped. Create a new one under **Settings → Access tokens**. Git forgets the rejected credential. |
+| `remote: Authentication required: …`, then `Authentication failed` | The repository needs a signed-in user (or does not exist; the answer is the same). Sign in with a token. |
+| `fatal: could not read Username … terminal prompts disabled` | Git has no credentials and cannot ask (CI, an IDE). Provide them: see [Scripts and CI](#scripts-and-ci). |
+| `remote: Repository not found`, `fatal: repository '…' not found` | A typo in the URL, a repository that was renamed or transferred (use its new URL: `git remote set-url origin <url>`), or one you cannot see. Private repositories answer this way on purpose. |
+| `remote: You need write access to push to this repository`, `error: 403` | You can read the repository but not push to it. Ask an admin of the repository for the write role, or push to a fork. |
+| `remote: This access token lacks the write scope` | Create a token with the `write` scope, or use an existing one that has it. |
+| `remote: This repository is archived and read-only` | An admin of the repository must unarchive it in its settings. |
+| `remote: git-mcp: Branch … is protected…` | A branch protection rule applies: push to another branch and open a merge request, or ask a maintainer. See [What a push is checked against](#what-a-push-is-checked-against). |
+| `! [remote rejected] … (failed to update ref)` | Someone updated the same branch at the same moment. `git pull --rebase`, then push again. |
+| `! [rejected] … (non-fast-forward)` or `(fetch first)` | The branch has commits you do not have. `git pull --rebase` (or merge), then push. Rewriting history needs `--force`, which protected branches refuse. |
+| `remote: fatal: pack exceeds maximum allowed size` | The push is larger than **Largest push**. See [Large pushes](#large-pushes-proxies-and-timeouts). |
+| `RPC failed; HTTP 413`, `the remote end hung up unexpectedly` while pushing | A proxy or CDN limits the size of the request. See [Large pushes](#large-pushes-proxies-and-timeouts). |
+| `remote: error: object …: badTimezone` (or `missingSpaceBeforeDate`, `zeroPaddedFilemode`, …), `fsck error in packed object` | The server verifies every object it receives and refuses malformed ones. They come from history written by old or unusual tools. Rewrite the affected commits (for example with `git filter-repo`) and push again. |
+| `remote: git-mcp: could not verify this push, so it was rejected` | The server could not complete its check, for example while it was restarting. Try again in a moment; if it persists, tell an administrator. |
+| `remote: git-mcp: The server is shutting down; try again in a moment` | The server is being restarted or upgraded. Try again in a moment. |
+| `remote: The server is busy: …` and `The requested URL returned error: 503` (over SSH: the same text and exit status 1) | The server already runs as many git operations as it is allowed to. Wait a few seconds and try again; scripts should retry. See [When the server is busy](#when-the-server-is-busy). |
+| `remote: You already have … git operations running`, or `Too many git operations are running from your address` | You (or, when not signed in, your address) have as many git operations running at once as the server allows. Wait for one to finish, run fewer in parallel, or sign in with a token. Administrators can raise `GIT_MAX_CONCURRENCY_PER_CLIENT`. |
+| `RPC failed; HTTP 503 curl 22` during a clone, fetch or push | The same as above, in the middle of the operation: git shows the reason only when the first request of an operation is refused. Try again. |
+| `SSL certificate problem` | The server's certificate is not trusted by this machine: a certificate issue of the proxy or ingress, not of git-mcp. |
+| A clone of a public repository asks for credentials | Public repositories are off ([Instance settings](/admin/settings)), or the repository is not public. |

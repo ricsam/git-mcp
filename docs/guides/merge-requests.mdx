@@ -1,0 +1,232 @@
+---
+title: "Merge and pull requests"
+description: "Merge requests and pull requests: who can open which, opening one in the web app, with the API or through an AI agent, reviews and approvals, branch protection, merge methods, resolving conflicts, and fetching a change's commits with git."
+---
+
+A **merge request** or a **pull request** proposes to merge the commits of one branch into another. The people who can see it discuss the changes line by line, review them, and someone with the right to merge them does. This page explains who can open which, how reviews and approvals work, what the merge methods do, and what to do about conflicts. [Repositories](/guides/repositories) covers roles and [branch protection](/guides/repositories#branch-protection), [Using git](/guides/git) pushing and cloning.
+
+## Merge requests and pull requests
+
+The two differ in **where the branch lives**, and with that in who may open them:
+
+| | Merge request | Pull request |
+| --- | --- | --- |
+| The changes come from | A branch of the **same repository** | A branch of a **fork** of the repository |
+| Who can open one | People with **write** access to the repository | **Anyone who can read the repository** and is signed in. On a public repository that is every signed-in user: fork, push to your fork, open the pull request |
+| Number | `!12` | `#12` |
+| Web address | `/<namespace>/<repository>/merge-requests/12` | `/<namespace>/<repository>/pulls/12` |
+| Head ref | `refs/merge-requests/12/head` | `refs/pull/12/head` |
+
+Everything else is the same: the conversation, reviews, branch protection and merge methods. A repository numbers its merge requests and pull requests in **one sequence**, so `!12` and `#12` never both exist.
+
+**Which forks count.** A pull request's source must be a repository **you can read** in the same *fork network* as the target: a fork of the repository, a fork of the repository it was forked from (a sibling), or the original repository itself (to bring upstream changes into a fork). A repository you cannot read is answered like one that does not exist. Pull requests need no write access to the fork either: you may propose a branch of somebody else's readable fork. See [Forks](/guides/repositories#forks) for forking.
+
+<Note>
+Private repositories stay private. People who cannot read a repository cannot see that it has merge or pull requests, and a pull request never shows the name of a fork that the viewer cannot read.
+</Note>
+
+## Opening one
+
+You need two branches, and the source must contain **commits that the target lacks**. The target defaults to the repository's default branch.
+
+<Steps>
+  <Step title="Push a branch">
+    For a merge request push to a branch of the repository (`git push origin fix-footer`); for a pull request push to your fork (`git push fork fix-footer`).
+  </Step>
+  <Step title="Open it">
+    In the web app choose **Merge request** next to the branch on the **Branches** page, or use **Compare** to pick the base and the compare branch (for a pull request choose your fork as **Head repository** first). The compare page shows the commits and the diff and has the form: a title, a description in Markdown and a **Draft** checkbox.
+  </Step>
+  <Step title="Ask for review">
+    People with access see it under **Merge requests** or **Pull requests** in the repository. A **draft** cannot be merged until its author or a maintainer chooses **Ready for review**.
+  </Step>
+</Steps>
+
+Opening is refused when a branch does not exist, when the source and target of a merge request are the same branch, when the source has nothing new for the target (HTTP 400), and when an **open** merge or pull request for the same source and target exists already (HTTP 409, naming it). Archived repositories refuse new ones.
+
+### With the API
+
+```sh
+# A merge request from a branch of the repository
+curl -X POST "$BASE_URL/api/repos/acme/website/changes" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "title": "Fix the footer", "body": "The links were broken.", "sourceBranch": "fix-footer", "targetBranch": "main" }'
+
+# A pull request from a fork (sourceRepo is <namespace>/<name> of the fork)
+curl -X POST "$BASE_URL/api/repos/acme/website/changes" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "title": "Fix the footer", "sourceRepo": "dana/website", "sourceBranch": "fix-footer" }'
+```
+
+The token needs the `write` scope. Without `sourceRepo` the request is a merge request, with it a pull request. The answer is the whole change, including `mergeability` (can it merge, which methods work, what stands in the way for you) and `permissions` (what you may do with it).
+
+### Through an AI agent
+
+AI agents connected through [MCP](/guides/mcp) open and work with changes with the tools `create_change`, `list_changes`, `get_change`, `get_change_diff`, `comment_on_change`, `review_change`, `update_change` and `merge_change`. They act as the person who connected them: they can open merge requests where that person can push, pull requests from forks they can read, and merge where that person may merge. Branch protection and approvals apply to them like to everybody else.
+
+## Working with a change
+
+The page of a change shows its description, **Commits**, **Files changed** and the conversation (comments, reviews and what happened to it, oldest first).
+
+| What | Who |
+| --- | --- |
+| Read, comment, review | Everyone who can read the repository and is signed in, also people with only the **read** role |
+| Edit title, description, target branch, draft state | The **author**, and people with the **maintain** role or more |
+| Close and reopen | The **author**, and people with **write** access or more |
+| Merge | People with **write** access or more, or a higher role when the [branch protection](#branch-protection-and-approvals) of the target branch says so |
+| Edit your own comment | You |
+| Delete a comment | Its author, and **maintainers** |
+| Resolve a conversation | The author of the change, the author of the conversation, and people with write access |
+
+- **Closing** keeps everything; **reopening** picks the source branch up as it is now. A closed change cannot be merged. A **merged** change stays merged: it cannot be closed or reopened, but its title and description can still be edited.
+- Changing the **target branch** of an open change re-checks it against the new branch. A merge request cannot target its own source branch.
+- Archived repositories are read-only: nothing on a merge or pull request can change.
+
+## Comments and reviews
+
+**Comments** are general or **inline**. An inline comment sits on a line of the diff on one of its two sides: lines that were **added** or left **unchanged** are on the *new* side, lines that were **removed** on the *old* side. Only lines shown in the diff can be commented on. Replies continue a conversation, and an inline conversation can be **resolved** and reopened.
+
+Inline comments follow the changes. When new commits move a line, its comment moves with it. When they **change or remove** the commented line (or the file leaves the diff) the comment is marked **outdated**: it keeps the few lines of the diff it was written on, and stays in the conversation, but is no longer shown on the current diff.
+
+A **review** gives a verdict and collects inline comments to submit together:
+
+| Verdict | Meaning |
+| --- | --- |
+| **Comment** | Remarks without a verdict. Needs a text or at least one inline comment. |
+| **Approve** | You are happy with these commits. |
+| **Request changes** | Something must be addressed before merging. |
+
+- A review always refers to the commits you looked at: if the head moved on while you wrote it, submitting is refused (HTTP 409) and you review again.
+- **Authors cannot approve or request changes on their own change**, only comment.
+- Only **open** changes can be reviewed.
+- Each reviewer's **latest approval or request for changes** counts; a plain comment never changes it. Changing your mind is submitting a new review.
+
+## Branch protection and approvals
+
+[Branch protection rules](/guides/repositories#branch-protection) on the **target branch** decide what merging needs:
+
+| Rule | Effect on merging |
+| --- | --- |
+| **Who can merge** | The minimum role. Merging always needs the **write** role at least, whatever the rule says. |
+| **Required approvals** | The change cannot be merged before it has this many **approvals that count**: from people who currently have the **write** role or more, other than the author, and not withdrawn. Approvals by people with only the read role are recorded but do not count. |
+| **Dismiss stale approvals** | New commits to the source branch **withdraw** the approvals given for earlier commits (the timeline records each dismissal). Approving again counts. Without this rule approvals stay when commits are added. |
+| **Required status checks** | The [commit statuses](/guides/commit-statuses) your CI/CD tools report must be **success** on the head commit for each listed context (`ci/build`, for example) before merging. A context that has not reported yet, is still running or failed blocks the merge; new commits need the checks again. |
+| **Who can push directly: nobody** | Changes can only land by merging, and merging still works: this is the usual setup for a protected default branch. |
+
+## Merging
+
+The **merge box** at the bottom of the conversation shows whether the change can be merged and, when you cannot merge it, **why**, in plain words. Merging is refused (HTTP 412, with the reasons) while any of these applies:
+
+- the change is a **draft**;
+- the target branch needs **more approvals**;
+- a **required status check** has not succeeded on the head commit (see [Commit statuses](/guides/commit-statuses#require-checks-before-merging));
+- the branches **conflict**, or the chosen merge method **does not work** right now (see below);
+- the **source branch** (or the fork) or the **target branch** no longer exists;
+- there is **nothing to merge**: the target already contains every commit.
+
+You also cannot merge when you lack the role (HTTP 403) or when the change is not open (HTTP 409). The merge box asks the server to merge exactly the commits you saw: if the source branch got new commits meanwhile, or the target branch moved while the merge was being made, the merge is refused with HTTP 409 and nothing changes. Review the new commits and merge again.
+
+Above the merge box, the **checks** of the head commit list what your CI/CD tools reported on it: each context with its state, description and a link to the details, the contexts the target branch requires marked as such, and required ones that have not reported yet as expected. The lists of merge and pull requests show the combined result of each head commit as an icon.
+
+### Merge methods
+
+A repository's maintainers choose which methods are offered and which is the default (**Settings → General**, see [Repository settings](/guides/repositories#repository-settings)). The merge box offers the enabled methods that work *right now*.
+
+| Method | What lands on the target branch | Available when |
+| --- | --- | --- |
+| **Create a merge commit** | All the commits of the change plus one merge commit with two parents. | The branches merge without conflicts. |
+| **Squash and merge** | One new commit with the combined changes, on top of the target. | The branches merge without conflicts. |
+| **Fast-forward** | The target branch moves to the head: no new commit, no merge commit. | The target branch has no commits that the source lacks. |
+| **Rebase and merge** | The commits of the change replayed one by one on top of the target branch: a straight history without a merge commit. | Every commit can be replayed without conflicts, and the change has at most 100 commits. |
+
+Who is the author and what is the message:
+
+- **Merge and squash commits** are authored and committed by **the person who merges**, with their name and email address (or `<username>@users.noreply.<host>` when they have no email address). The default message of a merge commit is the one git writes:
+
+  ```text
+  Merge branch 'fix-footer' into 'main'
+
+  Fix the footer
+
+  Merge request !12
+  ```
+
+  For a pull request: `Merge pull request #7 from dana/website:fix-footer`, then the title. A **squash** commit has the change's title as subject, its description and a reference to the change as body. In the merge box you can write your own **commit title** and **message** for merge and squash commits.
+- **Rebased commits keep their authors, dates and messages**. The committer is the person who merges. Merge commits in the branch are left out, commits whose changes the target already has are dropped, and commits that already sit on top of the target branch are kept exactly as they are, so a rebase of a branch that is only ahead is a fast-forward.
+
+**Delete the source branch** is offered for merge requests when you have write access. The branch is removed after merging when the rules allow it: the default branch and protected branches stay (unless their rule allows deleting), and so does a branch that another open merge request still uses as its source. The merge goes ahead either way (the API's `sourceBranchExists` shows whether the branch is still there). Merge requests that were opened *against* a deleted branch (stacked on it) are moved to the branch it was merged into. The head ref `refs/merge-requests/<n>/head` stays, so the commits remain reachable. Pull requests never delete a branch of a fork.
+
+After a change is merged its page shows who merged it, how, and the resulting commit. **Changes that were landed another way** are noticed: when a push to the target branch makes the head of an open change part of the target branch, the change is marked as merged by whoever pushed.
+
+## Conflicts
+
+The server checks whether a change merges **without a working copy**, whenever you look at it and the branches changed, and lists the conflicting files in the merge box. Conflicts are resolved **locally**, on the source branch, by bringing in the target branch and fixing what clashes:
+
+```sh
+git fetch origin
+git switch fix-footer
+git merge origin/main        # or: git rebase origin/main
+# edit the files listed as conflicting, then
+git add .
+git commit                   # (when merging; a rebase uses: git rebase --continue)
+git push origin fix-footer   # after a rebase: git push --force-with-lease origin fix-footer
+```
+
+For a pull request, bring in the original repository's branch instead (`git fetch upstream`, `git merge upstream/main`) and push to your fork. The change updates itself with the push: the new commits show up in the conversation, approvals may be dismissed (see above), and the conflict check runs again.
+
+Sometimes a **rebase works although a merge conflicts** (for example when the target already contains a change that one of your commits also made); the merge box then offers only the rebase.
+
+## Fetching the commits of a change
+
+The server keeps the head of every change as a ref in the *target* repository, which anyone who can read the repository can fetch, to try a change out locally:
+
+```sh
+git fetch origin refs/merge-requests/12/head:mr-12   # a merge request
+git fetch origin refs/pull/7/head:pr-7               # a pull request
+git switch mr-12
+```
+
+The refs are read-only (nobody can push to them), follow the source branch while the change is open, and stay after it is merged or closed. Pull requests get theirs from the fork, so you fetch from the **original** repository, not the fork. Public repositories can be fetched without signing in.
+
+## Staying in step with git
+
+The conversation records what happens to the branches:
+
+- **New commits** on the source branch (also **force pushes**, which are marked as such) update the change and add a *pushed* entry with the commits that came and went.
+- **The source branch is deleted**: the change stays **open** and says that the source branch no longer exists. It cannot be merged until the branch is back; pushing a branch of the same name again brings it back, and `git push origin <head>:refs/heads/<branch>` restores it from the head ref.
+- **A fork is deleted**: its open pull requests stay with their commits (the head ref in the original repository remains), but the source is gone and they cannot be merged. A maintainer can restore the commits as a branch and open a merge request.
+- **The target branch is deleted**: the change stays open and cannot be merged until the branch exists again, or its target is changed.
+
+## Using the API
+
+Everything above is available over the HTTP API, with a [personal access token](/admin/users-and-groups#api-tokens): `read` for the `GET`s, `write` for everything that changes something. A repository or change you cannot see answers 404; a missing role 403; no valid credentials 401. All routes are below `/api/repos/<namespace>/<repository>/changes`:
+
+| Request | What |
+| --- | --- |
+| `GET …/changes?kind=&state=open\|closed\|merged\|all&author=&q=&sourceBranch=&cursor=&limit=` | The changes, newest first, paginated. `kind` is `merge_request` or `pull_request`; `author` a username; `q` searches titles and descriptions (`q=12` also finds number 12); `sourceBranch` finds the changes of exactly that branch. Each has `headStatus`, the [combined status](/guides/commit-statuses) of its head commit. |
+| `POST …/changes` | Open one (see above). |
+| `GET …/changes/<n>` | One change: state, heads, `headStatus`, `mergeability`, `reviewers`, `permissions`, `protection` (with `requiredStatusChecks`) and the head ref. |
+| `PATCH …/changes/<n>` | `title`, `body`, `targetBranch`, `draft`, and `state` (`open` or `closed`). |
+| `GET …/changes/<n>/commits`, `…/diff?path=&w=1`, `…/timeline` | Commits (oldest first), the diff from the merge base to the head (for merged changes: as it was merged), the conversation. |
+| `GET …/changes/<n>/comments?path=` | The inline comments with their replies; `position.outdated` and `position.line` follow the current head. |
+| `POST …/changes/<n>/comments` | `body`, optionally `inReplyToId` or an inline `position` (`path`, `side`, `line`, `commitSha`). |
+| `PATCH` and `DELETE …/changes/<n>/comments/<id>` | Edit (`body`), resolve (`resolved`), delete. |
+| `POST …/changes/<n>/reviews` | `state` (`approved`, `changes_requested`, `commented`), `body`, `comments` (inline) and `commitSha` (refuse when the head moved). |
+| `POST …/changes/<n>/merge` | `method`, `commitTitle`, `commitMessage`, `expectedHeadSha`, `deleteSourceBranch`. Returns the merged change. |
+
+```sh
+# Merge, but only the commits that were reviewed
+curl -X POST "$BASE_URL/api/repos/acme/website/changes/12/merge" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "method": "squash", "expectedHeadSha": "<the head you reviewed>", "deleteSourceBranch": true }'
+```
+
+A merge that is blocked answers **412** with `error.details.blockers`, the reasons in plain language; a head or target that moved answers **409**.
+
+## Audit log
+
+The server records these actions in the [audit log](/admin/users-and-groups#audit-log), with who did them and which change they concern (never the text of comments or commits):
+
+| Action | When |
+| --- | --- |
+| `change.create` | A merge or pull request was opened. |
+| `change.close`, `change.reopen` | It was closed or reopened. |
+| `change.review` | A review was submitted (with its verdict). |
+| `change.merge` | It was merged (method, resulting commit, whether the branch was deleted). |
+| `change.comment.delete` | Somebody else's comment was deleted by a maintainer. |

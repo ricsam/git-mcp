@@ -1,0 +1,96 @@
+---
+title: "Configuration"
+description: "Every Helm chart value and container environment variable, and where the runtime settings live."
+---
+
+git-mcp is configured in three places:
+
+1. **Helm values** (this page): how the server is deployed: address, storage, secrets, ingress, SSH, resources.
+2. **Instance settings** in the web app (**Administration → Settings**): who may create groups and repositories, public repositories, the default branch name, the largest push, invitation expiry. See [Instance settings](/admin/settings).
+3. **Single sign-on** in the web app (**Administration → Authentication**). See [Single sign-on](/admin/oidc).
+
+Changing Helm values with `helm upgrade` restarts the pod when the configuration or the Secret changes (brief downtime, see [Upgrades](/upgrades)). Instance and sign-on settings take effect immediately, without a restart.
+
+## Chart values
+
+| Value | Default | Description |
+| --- | --- | --- |
+| `baseUrl` | (required) | The public origin, e.g. `https://git.example.com`: scheme and host, no path. Must be `https` unless it is `localhost`. HTTPS clone URLs, single sign-on and MCP OAuth use it. |
+| `image.repository` | `ghcr.io/ricsam/git-mcp` | |
+| `image.tag` | chart `appVersion` | Pin a different application version only if you know it matches the chart. |
+| `image.pullPolicy` | `IfNotPresent` | |
+| `imagePullSecrets` | `[]` | Only needed for a private mirror; the image is public. |
+| `nameOverride`, `fullnameOverride` | `""` | Override resource names. |
+| `secrets.existingSecret` | `""` | Use your own Secret instead of the generated one ([Secrets](/installation#secrets)). |
+| `secrets.keys.encryptionKey` | `SETTINGS_ENCRYPTION_KEY` | Key in the Secret holding the encryption key: base64 of 32 bytes. |
+| `secrets.keys.setupToken` | `SETUP_TOKEN` | Key in the Secret holding the setup token (optional). |
+| `secrets.keep` | `true` | Generated Secret only: keep it on `helm uninstall`. |
+| `secrets.generateSetupToken` | `true` | Generated Secret only: generate a setup token. Without one, anyone who reaches `/setup` first becomes the administrator. |
+| `config.trustProxy` | `true` | Trust `X-Forwarded-For` for client addresses: `true` = one proxy (the ingress), a number = that many proxies, `false` = never ([details](/installation#tls-proxies-and-client-addresses)). |
+| `ssh.enabled` | `true` | Run the SSH server and create its Service. Set `false` to offer git over HTTPS only; the web app then shows no SSH clone URLs. |
+| `ssh.containerPort` | `2222` | Port the SSH server listens on inside the pod. |
+| `ssh.publicHost` | `baseUrl`'s host | Host shown in SSH clone URLs: the name people's machines connect to. |
+| `ssh.publicPort` | `ssh.service.port` | Port shown in SSH clone URLs. With 22, URLs look like `git@git.example.com:owner/repo.git`; otherwise `ssh://git@git.example.com:2222/owner/repo.git`. |
+| `ssh.user` | `git` | User name shown in SSH clone URLs. Any user name is accepted: people are identified by their key. |
+| `ssh.service.type` | `ClusterIP` | `ClusterIP` (reachable inside the cluster, or through your ingress controller's TCP routing), `NodePort` or `LoadBalancer`. See [SSH access](/ssh-access). |
+| `ssh.service.port` | `22` | Port of the SSH Service. |
+| `ssh.service.nodePort` | `null` | Fixed node port for `NodePort` Services. |
+| `ssh.service.annotations` | `{}` | For example load balancer annotations of your cloud provider. |
+| `ssh.service.loadBalancerIP`, `loadBalancerSourceRanges` | | Standard `LoadBalancer` settings. |
+| `ssh.service.externalTrafficPolicy` | `""` | `Local` keeps clients' addresses (and avoids an extra hop) on `NodePort` and `LoadBalancer` Services. |
+| `extraEnv` | `[]` | Extra environment variables for the container (Kubernetes `EnvVar` list). |
+| `service.type` / `service.port` | `ClusterIP` / `80` | The HTTP Service. |
+| `ingress.enabled` | `false` | Create an Ingress. Requires at least one host. |
+| `ingress.className` | `""` | IngressClass, e.g. `nginx` or `traefik`. Empty uses the cluster default. |
+| `ingress.annotations` | `{}` | For example cert-manager or proxy body size and timeout annotations. |
+| `ingress.hosts` | `[]` | `[{host, paths}]`; `paths` defaults to `/` with `pathType: Prefix`. |
+| `ingress.tls` | `[]` | Standard Ingress TLS entries (`secretName`, `hosts`). |
+| `persistence.existingClaim` | `""` | Use an existing PersistentVolumeClaim instead of creating one. |
+| `persistence.size` | `20Gi` | Size of the data volume. Can be increased later if the StorageClass allows expansion. |
+| `persistence.storageClass` | `""` | Empty uses the cluster default. Set it explicitly on clusters with several default classes. |
+| `persistence.accessMode` | `ReadWriteOnce` | |
+| `persistence.annotations` | `{}` | |
+| `persistence.keep` | `true` | Keep the volume on `helm uninstall`. |
+| `networkPolicy.enabled` | `false` | Allow incoming connections only on the HTTP port (from `networkPolicy.ingressFrom`) and the SSH port (from `networkPolicy.sshFrom`). |
+| `networkPolicy.ingressFrom` | `[]` | `NetworkPolicyPeer` list for the HTTP port; empty allows all sources. |
+| `networkPolicy.sshFrom` | `[]` | `NetworkPolicyPeer` list for the SSH port; empty allows all sources. |
+| `networkPolicy.egress` | `[]` | When set, also restricts outgoing traffic to these rules. Keep DNS and HTTPS to your identity provider. |
+| `resources` | requests 100m CPU, 256Mi; limit 2Gi memory | Raise for large repositories: cloning, diffing and merging big histories needs memory. |
+| `terminationGracePeriodSeconds` | `60` | How long Kubernetes waits for the pod to stop. Pushes in progress get up to 30 seconds to finish; keep this above that. |
+| `nodeSelector`, `tolerations`, `affinity` | | Standard scheduling settings. |
+| `podAnnotations`, `podLabels` | `{}` | |
+| `podSecurityContext` | non-root, uid/gid 1000, `fsGroup: 1000`, `RuntimeDefault` seccomp | |
+| `securityContext` | no privilege escalation, read-only root filesystem, all capabilities dropped | |
+| `probes.liveness`, `probes.readiness` | | Timings of the `/healthz` and `/readyz` probes. |
+
+The chart runs exactly one replica on purpose: the database and the repositories live on one ReadWriteOnce volume. Never run two pods against the same volume.
+
+## Environment variables
+
+The chart sets these from the values above. When you run the container yourself ([Docker](/docker)), set them directly.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BASE_URL` | required in production | The public origin (see `baseUrl`). |
+| `SETTINGS_ENCRYPTION_KEY` | required in production | Base64 of 32 random bytes (`openssl rand -base64 32`). Never change or lose it. |
+| `SETUP_TOKEN` | unset | When set, creating the first administrator at `/setup` requires it. |
+| `DATA_DIR` | `/data` in the image | Where the database, repositories (`repos/`) and SSH host keys (`ssh/`) are stored. |
+| `HOST` / `PORT` | `0.0.0.0` / `3000` | HTTP listen address. |
+| `NODE_ENV` | `production` in the image | |
+| `TRUST_PROXY` | `false` (`true` in the chart) | `true`, `false` or a number of trusted proxies (see `config.trustProxy`). |
+| `SSH_ENABLED` | `true` | Run the SSH server. |
+| `SSH_HOST` / `SSH_PORT` | `0.0.0.0` / `2222` | SSH listen address. |
+| `SSH_PUBLIC_HOST` / `SSH_PUBLIC_PORT` | `BASE_URL`'s host / `SSH_PORT` | Host and port shown in SSH clone URLs. |
+| `SSH_USER` | `git` | User name shown in SSH clone URLs. |
+| `SSH_HOST_KEY_DIR` | `DATA_DIR/ssh` | Where the SSH host keys are kept (generated on first start). |
+| `MAX_API_BODY_BYTES` | `33554432` (32 MiB) | Largest request body of the web API, for example a commit made in the web app or by an agent. Git pushes are limited by the instance setting **Largest push** instead. |
+| `GIT_MAX_CONCURRENCY` | `32` | The most git operations (clone, fetch and push over HTTPS and SSH, and `git archive --remote` over SSH, all together) running at once, from 1 to 1000. Beyond that, requests are refused at once with HTTP `503` (`Retry-After: 5`) or, over SSH, an error message, and the refusal is logged. Anonymous requests may use at most three quarters of the slots, and never all of them (from two slots up, at least one stays for signed-in people). With the chart, set it through `extraEnv`. See [When the server is busy](/guides/git#when-the-server-is-busy). |
+| `GIT_MAX_CONCURRENCY_PER_CLIENT` | `8` | The most of those one client may run at once, from 1 to 1000: a signed-in user or a deploy key, or, for anonymous requests, one remote address (taken from `X-Forwarded-For` behind trusted proxies, see `TRUST_PROXY`). Raise it when many CI jobs share one account or one address. |
+| `ALLOW_INSECURE_LOCALHOST_OIDC` | `false` in production | Allow an `http://localhost` identity provider (local testing only). |
+
+## Health endpoints
+
+| Path | Meaning |
+| --- | --- |
+| `/healthz` | The process is up (liveness). |
+| `/readyz` | The database answers; returns the running version (readiness). |

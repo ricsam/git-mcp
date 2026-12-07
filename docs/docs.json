@@ -1,0 +1,84 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "git-mcp",
+  "description": "Self-hosted Git service with role-based access control, merge and pull requests, git over HTTPS and SSH, and an MCP server for AI agents.",
+  "colors": {
+    "primary": "#7C3AED",
+    "light": "#A78BFA",
+    "dark": "#6D28D9"
+  },
+  "appearance": {
+    "default": "system"
+  },
+  "icons": {
+    "library": "lucide"
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Get started",
+        "pages": ["index", "quickstart"]
+      },
+      {
+        "group": "Install and operate",
+        "pages": ["installation", "configuration", "ssh-access", "operations", "upgrades", "troubleshooting", "docker"]
+      },
+      {
+        "group": "Administration",
+        "pages": ["admin/users-and-groups", "admin/oidc", "admin/settings"]
+      },
+      {
+        "group": "Use git-mcp",
+        "pages": ["guides/repositories", "guides/git", "guides/ssh", "guides/merge-requests", "guides/commit-statuses", "guides/mcp"]
+      },
+      {
+        "group": "Reference",
+        "pages": ["releases"]
+      }
+    ],
+    "global": {
+      "anchors": [
+        {
+          "anchor": "Helm repository",
+          "href": "https://git-mcp-charts.r5d.app/index.html",
+          "icon": "package"
+        }
+      ]
+    }
+  },
+  "navbar": {
+    "primary": {
+      "type": "button",
+      "label": "Install",
+      "href": "/quickstart"
+    }
+  },
+  "contextual": {
+    "options": ["copy", "view", "chatgpt", "claude"]
+  },
+  "footer": {
+    "links": [
+      {
+        "header": "Packages",
+        "items": [
+          {
+            "label": "Helm repository",
+            "href": "https://git-mcp-charts.r5d.app/index.html"
+          },
+          {
+            "label": "Container image",
+            "href": "https://github.com/users/ricsam/packages/container/package/git-mcp"
+          }
+        ]
+      }
+    ]
+  },
+  "errors": {
+    "404": {
+      "redirect": false,
+      "title": "Page not found",
+      "description": "Return to the [documentation home](/)."
+    }
+  }
+}

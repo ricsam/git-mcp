@@ -1,0 +1,202 @@
+---
+title: "SSH keys"
+description: "Use git over SSH: add an SSH key, clone URLs, verify the server's host key, deploy keys for CI and servers, the API for keys, and troubleshooting."
+---
+
+git-mcp serves git over SSH next to HTTPS. You sign in with a **key pair** instead of a token: the server knows your public key and recognizes you by it. SSH is for `git clone`, `fetch` and `push` (and `git archive --remote`) only; there is no shell. The same [roles and rules](/guides/repositories) apply as over [HTTPS](/guides/git): what you may read, push, and which branches are protected does not depend on how you connect.
+
+If your administrator turned SSH off, the web app shows no SSH clone URLs and this page does not apply to your server.
+
+## Add your SSH key
+
+<Steps>
+  <Step title="Find or create a key">
+    Look for an existing public key: `ls ~/.ssh/*.pub`. To create one:
+
+    ```sh
+    ssh-keygen -t ed25519 -C "you@example.com"
+    ```
+
+    Give it a passphrase and let `ssh-agent` (or your system's keychain) remember it.
+  </Step>
+  <Step title="Copy the public key">
+    The **public** key is the file that ends in `.pub`:
+
+    ```sh
+    cat ~/.ssh/id_ed25519.pub
+    # ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA… you@example.com
+    ```
+  </Step>
+  <Step title="Add it to your account">
+    Open **Settings → SSH keys**, paste the line, optionally give the key a title (it defaults to the comment at the end of the line, such as `you@example.com`), and choose **Add key**.
+  </Step>
+  <Step title="Test it">
+    ```sh
+    ssh -T git@git.example.com
+    # Hi alice! You've successfully authenticated, but git-mcp does not provide shell access.
+    ```
+
+    That message, and an exit status of 1, is what success looks like: the server has no shell to give you. Use `-p <port>` if your server's SSH port is not 22. The **Connect** page shows the exact command for your server.
+  </Step>
+</Steps>
+
+<Warning>
+  Only ever paste the **public** key. The file without `.pub` is your private key: it never leaves your computer. The server refuses a private key if you paste one by mistake, and does not store or repeat it.
+</Warning>
+
+### Which keys work
+
+| Key | Accepted |
+| --- | --- |
+| **Ed25519** (`ssh-ed25519`) | Yes. The best choice: short, fast and strong. |
+| **ECDSA** (`ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`) | Yes. |
+| **RSA** (`ssh-rsa`) | Yes, with **at least 2048 bits** (3072 or more is better). `ssh` must sign with SHA-2, which every OpenSSH since 7.2 does; the old SHA-1 signatures are refused. |
+| DSA (`ssh-dss`) | No: it is insecure. |
+| Security keys (`sk-ssh-ed25519@openssh.com`, `sk-ecdsa-…`) | Not yet. |
+| OpenSSH certificates, or lines with `authorized_keys` options (`command="…"`, `from="…"`) | No. Add the plain public key. |
+
+A key can be registered **once on a server**: on one account, or as the deploy key of one repository. Adding it twice is refused (HTTP 409), so use one key per computer, and a separate key per deploy key. You can have up to 100 keys.
+
+**Settings → SSH keys** lists your keys with their fingerprints and when each was **last used**. Delete a key you no longer use, or whose computer is lost: it stops working at once, also for connections that are already open. Administrators can list and remove a person's keys through the [API](#manage-keys-with-the-api) when someone leaves or a laptop is lost.
+
+## Clone, push and pull
+
+SSH clone URLs look like one of these, depending on the port your administrator exposes:
+
+```text
+git@git.example.com:acme/website.git              # SSH on the standard port 22
+ssh://git@git.example.com:2222/acme/website.git   # any other port
+```
+
+The repository page's **Clone** menu and the **Connect** page show the right one with a copy button.
+
+```sh
+git clone git@git.example.com:acme/website.git
+cd website
+git push origin main
+```
+
+To switch a repository you cloned over HTTPS: `git remote set-url origin git@git.example.com:acme/website.git`.
+
+`git` as the user name is a convention: the server identifies you by your **key**, so any user name works. The name of the repository is not case-sensitive and the `.git` at the end is optional, just as over HTTPS.
+
+If you ask for a repository you may not read, the answer is `Repository not found.` whether it exists or not, as on the web.
+
+### Several keys, several servers
+
+If you have more than one key, tell `ssh` which one to use for this server in `~/.ssh/config`:
+
+```text
+Host git.example.com
+  User git
+  Port 2222
+  IdentityFile ~/.ssh/id_ed25519_work
+  IdentitiesOnly yes
+```
+
+Without `IdentitiesOnly yes`, `ssh` offers every key your agent holds, one after the other. The server drops a connection after **10 failed attempts**, so a crowded agent can end in `Too many authentication failures`.
+
+## Verify the server's host key
+
+The first time you connect, `ssh` shows the server's fingerprint and asks whether to trust it:
+
+```text
+The authenticity of host 'git.example.com (203.0.113.7)' can't be established.
+ED25519 key fingerprint is SHA256:AbC…
+Are you sure you want to continue connecting (yes/no/[fingerprint])?
+```
+
+Compare it with the fingerprints on the **Connect** page (they are also in the `ssh.hostKeyFingerprints` of `GET /api/config`). Each has the form `SHA256:… (ED25519)` or `SHA256:… (RSA)`: the server has one host key of each type. If they match, answer `yes`: `ssh` remembers the key in `~/.ssh/known_hosts` and checks it every time. To see what a server offers without connecting for real:
+
+```sh
+ssh-keyscan -p 2222 -t ed25519,rsa git.example.com | ssh-keygen -lf -
+```
+
+The host keys live on the server's data volume and survive restarts and upgrades. If `ssh` ever says **`REMOTE HOST IDENTIFICATION HAS CHANGED`**, do not just ignore it: ask your administrator whether the server was reinstalled or its data volume was restored without the keys. If the change is expected and the new fingerprint matches the **Connect** page, remove the old entry with `ssh-keygen -R git.example.com` (`ssh-keygen -R '[git.example.com]:2222'` for another port).
+
+## Deploy keys for CI and servers
+
+A **deploy key** is an SSH key that belongs to one **repository** instead of a person. Use one for a build server, a deployment or a mirror: it needs no account and no token, and it can reach only that one repository.
+
+<Steps>
+  <Step title="Create a key just for this job">
+    ```sh
+    ssh-keygen -t ed25519 -N '' -C "ci for acme/website" -f deploy_key
+    ```
+
+    This writes the private key `deploy_key` (for the CI system's secret store) and the public key `deploy_key.pub`. A deploy key cannot be a key someone already uses: every key is registered once.
+  </Step>
+  <Step title="Add the public key to the repository">
+    A repository **admin** opens **Settings → Deploy keys**, pastes `deploy_key.pub`, and chooses whether to **Allow write access (push)**. Deploy keys are **read-only** unless you tick that box.
+  </Step>
+  <Step title="Use the private key from the job">
+    ```sh
+    mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    install -m 600 /dev/null ~/.ssh/deploy_key
+    printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key     # the private key, from your secret store
+
+    export GIT_SSH_COMMAND='ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new'
+    git clone git@git.example.com:acme/website.git
+    ```
+
+    For stricter checking, put the server's host key in the job's `known_hosts` (see [verify the server's host key](#verify-the-servers-host-key)) instead of `accept-new`.
+  </Step>
+</Steps>
+
+What a deploy key can and cannot do:
+
+- It reads (and with write access, pushes to) **its repository only**. Every other repository, even a public one, answers `Repository not found.`.
+- A read-only key can clone, fetch and archive, never push (`This deploy key is read-only`). A key with write access pushes under the same [branch protection rules](/guides/repositories#branch-protection) as a person with the *write* role: it cannot push to a branch that is protected against it.
+- It is not a person: it cannot sign in to the web app, use the API or open merge requests, and its pushes are not credited to anyone.
+- It does not depend on whoever added it. When that person leaves the repository, the key keeps working until a repository admin deletes it, so look through **Settings → Deploy keys** when people change roles. The list shows each key's access, when it was added and when it was last used.
+- Deleting the key, or the repository, ends its access at once.
+
+## Manage keys with the API
+
+Scripts and provisioning tools can manage keys with a [personal access token](/guides/git#sign-in-with-a-personal-access-token) that has the **write** scope (listing needs **read**):
+
+```sh
+# add an SSH key to your account
+curl -sS -X POST https://git.example.com/api/me/ssh-keys \
+  -H "Authorization: Bearer $GIT_MCP_TOKEN" -H "Content-Type: application/json" \
+  -d "$(jq -n --arg key "$(cat ~/.ssh/id_ed25519.pub)" '{title: "Build laptop", key: $key}')"
+
+# list and remove
+curl -sS -H "Authorization: Bearer $GIT_MCP_TOKEN" https://git.example.com/api/me/ssh-keys
+curl -sS -X DELETE -H "Authorization: Bearer $GIT_MCP_TOKEN" https://git.example.com/api/me/ssh-keys/<id>
+
+# deploy keys of a repository (repository admins); readOnly defaults to true
+curl -sS -X POST https://git.example.com/api/repos/acme/website/deploy-keys \
+  -H "Authorization: Bearer $GIT_MCP_TOKEN" -H "Content-Type: application/json" \
+  -d "$(jq -n --arg key "$(cat deploy_key.pub)" '{title: "CI", key: $key, readOnly: false}')"
+```
+
+| Request | Who | Notes |
+| --- | --- | --- |
+| `GET /api/me/ssh-keys`, `POST`, `DELETE /api/me/ssh-keys/:id` | you | A key is `{ id, title, type, fingerprint, createdAt, lastUsedAt }`. Errors: 400 for a malformed or weak key (the message says why), 409 when the key is already registered. |
+| `GET`, `POST /api/repos/:owner/:repo/deploy-keys`, `DELETE …/deploy-keys/:id` | repository admins | A deploy key also has `readOnly` and `createdBy`. Archived repositories get no new deploy keys. |
+| `GET /api/admin/users/:id/ssh-keys`, `DELETE /api/admin/ssh-keys/:id` | administrators (token with the `admin` scope) | Remove the keys of someone who left. |
+
+Apps connected through OAuth, such as MCP clients, **cannot add keys**, so an agent can never give itself a way in that outlives its authorization. Every addition and removal is recorded in the [audit log](/admin/settings#audit-log), without the key itself.
+
+## What the server does and does not do
+
+- It serves `git-upload-pack` (clone, fetch), `git-receive-pack` (push) and `git-upload-archive` (`git archive --remote`), speaking git's protocol versions 0, 1 and 2. Everything else, such as a shell, `scp`, `sftp`, port forwarding, agent forwarding or Git LFS, is refused with exit status 1.
+- A connection has to sign in within **30 seconds**, and one that moves no data for **10 minutes** is closed. Long clones and pushes are never idle: git keeps the connection busy while it works.
+- A push is checked by the same rules as over HTTPS: write access, branch protection, the size limit in the [instance settings](/admin/settings). Their messages appear in your terminal.
+
+## Troubleshooting
+
+| You see | What it means |
+| --- | --- |
+| `Permission denied (publickey)` | The server does not know the key `ssh` offered, or the account is disabled. Check which key is offered with `ssh -v git@git.example.com`, make sure it is the one you added under **Settings → SSH keys**, and add `-i ~/.ssh/<key> -o IdentitiesOnly=yes` to be sure. Old RSA keys need an `ssh` that signs with SHA-2 (OpenSSH 7.2 or newer); an Ed25519 key works everywhere. |
+| `Too many authentication failures` | `ssh` offered too many keys: use `IdentitiesOnly yes` and an `IdentityFile`, as shown above. |
+| `Repository not found.` | The name is wrong, or you may not read the repository. The server does not say which. |
+| `You need write access to push to this repository (your access: read)` | You can clone but not push: ask a repository admin for the *write* role, or [fork](/guides/merge-requests) the repository and open a pull request. |
+| `This deploy key is read-only` | Add the key again with write access, or push with a person's key. |
+| `This repository is archived and read-only` | An admin has to unarchive it first. |
+| `Unsupported command` | `ssh` or a tool asked the server to run something that is not git. |
+| `PTY allocation request failed on channel 0` | Harmless when you run `ssh git@git.example.com`: the server has no terminal to give, and prints its greeting next. |
+| `Connection refused`, or a timeout | SSH is not reachable at that host and port. Compare with the **Connect** page, or ask your administrator ([SSH access](/ssh-access)). |
+| `Connection closed by remote host` after a pause | The connection was idle for more than 10 minutes. Run the command again. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` | See [verify the server's host key](#verify-the-servers-host-key). |

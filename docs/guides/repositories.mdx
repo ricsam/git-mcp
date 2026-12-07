@@ -1,0 +1,267 @@
+---
+title: "Repositories"
+description: "Namespaces, creating repositories, visibility and roles, inviting people, sharing with groups, forks, renaming, transferring, archiving, deleting and branch protection."
+---
+
+This page explains how repositories are owned, who can see and change them, and how to manage them. Merge requests and pull requests are in [Merge and pull requests](/guides/merge-requests), pushing and cloning in [Using git](/guides/git).
+
+## Namespaces and addresses
+
+Every person and every group owns a **namespace**, the first part of the address of its repositories:
+
+```text
+https://git.example.com/<namespace>/<repository>
+```
+
+A person's namespace is their **username**, a group's is its **slug**. Repositories in a person's namespace belong to that person; repositories in a group's namespace belong to the group. Namespaces are unique across people and groups, lowercase, and [renaming one](/admin/users-and-groups#renaming-a-user-or-a-group) changes the address of everything in it.
+
+**Repository names** use letters, digits, dots, dashes and underscores, at most 100 characters. A name cannot start with a dot or a dash, end with a dot or with `.git`, or contain `..`. The case you type is kept for display, but names are compared **ignoring case**: `Website` and `website` cannot both exist in one namespace, and either spelling opens the same repository. A trailing `.git` is ignored: the clone address `https://git.example.com/<namespace>/<repository>.git` and the web address `https://git.example.com/<namespace>/<repository>` name the same repository.
+
+## Creating a repository
+
+Choose **New → Repository**, or `POST /api/repos`:
+
+| Field | What it does |
+| --- | --- |
+| **Owner** | Your own namespace, or a group's. |
+| **Repository name** | See above. A name already used in the namespace is refused (HTTP 409). |
+| **Description** | Optional, up to 1000 characters. |
+| **Visibility** | [Private, internal or public](#visibility). Public is only offered when your administrator allows public repositories. |
+| **Default branch** | The branch the repository starts with, `main` unless your administrator changed the [instance default](/admin/settings). When you push into an empty repository without a branch of that name, the push picks the default branch (see [Using git](/guides/git)). |
+| **Add a README.md** | Creates a first commit with a `README.md` (authored by you, with your account's email address, or a no-reply address if you have none) so that the repository can be browsed and cloned at once. Leave it off to push an existing project into an empty repository. |
+
+Who may create a repository where:
+
+| Namespace | Who |
+| --- | --- |
+| Your own | You, unless your administrator limited personal repositories to administrators ([instance settings](/admin/settings#groups-and-repositories)). |
+| A group's | Members with the **maintain** or **admin** role in the group. |
+| Anyone's | Instance administrators. |
+
+A new repository is empty until the first push. The repository page shows the commands to push an existing project, for example:
+
+```sh
+git remote add origin https://git.example.com/<namespace>/<repository>.git
+git push -u origin main
+```
+
+## Visibility
+
+Every repository is **private**, **internal** or **public**:
+
+| Visibility | Who can read it |
+| --- | --- |
+| **Private** | People who have a role on it (its owner, members of the group that owns it, collaborators, members of groups it is shared with) and instance administrators. Everyone else does not see that it exists: for them it is simply not found. |
+| **Internal** | Everyone who is signed in. |
+| **Public** | Everyone, including visitors who are not signed in. They can browse and clone it; they cannot change anything. |
+
+Visibility only ever gives **read** access. Writing needs a [role](#roles). Readers can browse, clone, [fork](#forks) and take part in discussions on merge and pull requests, but cannot push.
+
+- When an administrator turns off public repositories ([instance settings](/admin/settings)), *public* repositories behave as *internal*: visitors who are not signed in lose access, signed-in people keep it, and nobody can choose *public*. Turning the setting on again restores the access.
+- **Changing visibility** needs the admin role: **Settings → Danger zone → Change visibility**. It takes effect at once. Making a repository private removes access for everyone who could only read it through its old visibility.
+- **Forks keep their own visibility** once they exist: changing the original does not change its forks, and the other way round.
+
+## Roles
+
+One ladder of four roles is used everywhere (on repositories and in groups); each role includes everything below it:
+
+| Role | What it allows on a repository |
+| --- | --- |
+| **read** | Browse and clone, fork (when allowed), comment and review, open pull requests from a fork. |
+| **write** | Push branches and tags (subject to [branch protection](#branch-protection)), open merge requests, merge them (subject to branch protection), create tags, close other people's merge and pull requests, report [commit statuses](/guides/commit-statuses). |
+| **maintain** | Repository settings (description, default branch, merge methods, forking), branch protection rules, move and delete tags, edit other people's merge and pull requests. |
+| **admin** | Collaborators, invitations, group shares and deploy keys; visibility, renaming, transferring, archiving and deleting. |
+
+### How a person's role is decided
+
+A person's role on a repository is the **highest** of everything that applies to them:
+
+1. **Instance administrators** have admin access to every repository, for moderation and recovery. What they do is recorded in the [audit log](#audit-log).
+2. **The owner** of a personal namespace is admin of every repository in it.
+3. **Group members** have their group role on **every repository in the group's namespace**, including repositories created later. A group *write* member can push to all of the group's repositories; a group *admin* administers all of them.
+4. **Collaborators** have the role they were given on that one repository.
+5. **Groups the repository is shared with** give each of their members the role of the share.
+6. **Deploy keys** give an SSH key read or write access to a single repository, without a person (see [SSH](/guides/ssh)).
+
+Roles only add up: a collaborator role can raise someone's access above their group role, but never lower it. To take access away from a group member, change their role in the group (or move the repository to another namespace). Disabled accounts have no access at all, and archived repositories are [read-only](#archiving) for everyone.
+
+For example: Dana is a *write* member of the group `platform` and a collaborator with the *admin* role on `platform/api`. She is admin of `platform/api` and a writer everywhere else in `platform`.
+
+## Inviting people
+
+Private repositories are shared by **invitation**. A repository admin opens **Settings → Access**, picks a person (search by name, username or email address) and a role, and chooses **Send invitation**.
+
+- The person sees the invitation on their dashboard and under **Settings → Invitations**, with the repository's name, description, visibility and the role offered, and chooses **Accept** or **Decline**. **Until they accept, the invitation gives no access**, and a private repository stays invisible to them.
+- **Accepting** makes them a collaborator with the invited role. Accepting never lowers a role the person already has on the repository.
+- Invitations **expire** after the number of days your administrator configured (7 by default, [instance settings](/admin/settings)); an expired invitation cannot be accepted and disappears from the person's list. Admins can **cancel** pending invitations from the same page, and invite again later.
+- Only existing, enabled accounts can be invited. People an administrator [pre-provisioned for single sign-on](/admin/users-and-groups#inviting-people-to-sign-in-with-sso) can be invited before they have signed in for the first time.
+- You cannot invite someone who already has that role or a higher one on the repository (for example through their group), or who already has a pending invitation (HTTP 409).
+
+**Settings → Access** lists the collaborators with their roles. Admins can **change a role** (the person is never invited again for that) or **remove** a collaborator, and a collaborator can always **remove themselves**.
+
+<Note>
+Repository invitations are different from the *invited* accounts an administrator creates for single sign-on: those let a new person sign in, repository invitations give an existing person a role on one repository.
+</Note>
+
+## Sharing with a group
+
+To give a whole group access to a repository outside its namespace, admins choose **Settings → Access → Share with a group**, pick the group and a role. **Every member of the group gets that role**, now and as the group's membership changes, until the share is removed. A group can be shared at a different role later, and several roles of one person simply add up to the highest.
+
+A share is how a repository in one person's or group's namespace is made available to another team without inviting its members one by one. If you want a repository to belong to a group (and follow its roles), [transfer it](#renaming-and-transferring) into the group's namespace instead.
+
+## Forks
+
+Anyone who can read a repository can **fork** it, unless its maintainers turned forking off (**Settings → General → Allow forking**; nobody can fork then, not even admins). Public and internal repositories can be forked by every signed-in person, private ones by the people who can read them.
+
+- **Fork** copies all branches and tags into a namespace of your choice: your own, or a group where you are a maintainer or admin. A fork counts as creating a repository, so the [same limits](#creating-a-repository) apply. The default name is the original's; if the name is taken in that namespace, choose another (HTTP 409).
+- **A fork keeps the visibility of the original**: a fork of a private repository is private, and only the people who get a role on the fork can read it. In your own namespace that is you (admin of the fork); in a group's namespace it is the group's members with their group roles. Forking an empty repository is allowed, and so is forking an archived one (the fork is not archived).
+- A fork is a **repository in its own right**. It remembers where it came from (the parent is shown to people who can read the parent) and is the source of **pull requests** back to the original, see [Merge and pull requests](/guides/merge-requests). Its commits stay in the fork.
+- **Deleting the original does not delete its forks.** They continue as independent repositories without a parent.
+- A repository's page lists its **forks** and their number, counting only forks you are allowed to read, so private forks never show up in somebody else's list or numbers.
+- **Forks do not follow the original automatically.** To bring in new work, add the original as a remote and merge or rebase:
+
+  ```sh
+  git remote add upstream https://git.example.com/<namespace>/<repository>.git
+  git fetch upstream
+  git merge upstream/main
+  git push origin main
+  ```
+
+## Repository settings
+
+**Settings → General** (maintain role):
+
+| Setting | What it does |
+| --- | --- |
+| **Description** | One or a few lines shown in lists and on the repository page, at most 1000 characters. |
+| **Default branch** | The branch shown first, cloned by default and used as the default target of merge requests. It must be an **existing branch**. Changing it also moves the repository's `HEAD`, so new clones check out the new branch. An empty repository accepts any valid branch name; see [Using git](/guides/git) for how the first push into it picks the default branch. |
+| **Merge methods** | Which of **merge commit**, **squash**, **fast-forward** and **rebase** can be used to merge merge and pull requests (at least one), and the **default merge method** (one of the allowed ones). |
+| **Allow forking** | Whether the repository can be forked, and therefore whether pull requests from forks can be opened. |
+| **Delete source branch after merging** | The default for the merge dialog. |
+
+**Settings → Danger zone** (admin role) holds visibility, renaming, transferring, archiving and deleting.
+
+## Renaming and transferring
+
+**Rename** (Settings → Danger zone): the repository's address changes at once, over HTTPS and SSH. The old address stops working, there is no redirect, and the old name can be taken by another repository in the namespace. Collaborators, forks, merge and pull requests, branch protection and deploy keys stay with the repository; people have to update their remotes:
+
+```sh
+git remote set-url origin https://git.example.com/<namespace>/<new-name>.git
+```
+
+Changing only the capitalisation of the name is allowed. A name that another repository in the namespace already uses (ignoring case) is refused (HTTP 409).
+
+**Transfer** moves a repository to another namespace. Only the repository's owner can do it: the user whose namespace it is, an admin of the group whose namespace it is, or an instance administrator (a collaborator with the admin role cannot take a repository away from its owner). You also need the right to create repositories in the target namespace (your own, a group where you are maintainer or admin, or anything for instance administrators). The name must be free there (HTTP 409). What changes and what does not:
+
+- The address changes, as for a rename. Nothing moves on disk, so a transfer is instant whatever the size.
+- **Collaborators and group shares stay.** The role people had through the *old* namespace (the owner of a personal namespace, or the members of the old group) no longer applies; the roles of the *new* namespace do. Check **Settings → Access** afterwards.
+- Merge and pull requests, forks and their links, deploy keys and branch protection are unaffected.
+
+## Archiving
+
+Admins can **archive** a repository (Settings → Danger zone) when it is finished. An archived repository is **read-only** for everyone, including administrators: no pushes, branch or tag changes, merge or pull requests, comments, settings or branch protection changes, new invitations or collaborators, and no transfer. It can still be read, cloned and forked, access can still be **revoked** (removing collaborators, group shares and pending invitations), invitations that were already sent can still be answered, and it can be deleted.
+
+An admin can **unarchive** it, on its own: the repository is writable again exactly as it was.
+
+## Deleting
+
+Admins delete a repository under **Settings → Danger zone → Delete this repository** by typing its full name, `<namespace>/<repository>`. This permanently deletes the git data, branches and tags, merge and pull requests with their comments, collaborators, invitations, shares, deploy keys and branch protection rules. **Forks stay**, without a parent. There is no undo apart from your [backups](/operations#backups). Deleting a group deletes the repositories in its namespace as well.
+
+## Branch protection
+
+Branch protection rules decide who may push to which branches and what is needed to merge into them. Maintainers manage them under **Settings → Branches**; people with write access can see them.
+
+A rule applies to the branches whose name matches its **pattern**:
+
+| Pattern | Matches |
+| --- | --- |
+| `main` | exactly the branch `main` |
+| `release/*` | `release/1.0`, but not `release/1.0/hotfix` (`*` stays within one part of the name) |
+| `release/**` | `release/1.0` and `release/1.0/hotfix` (`**` matches across `/`) |
+| `*` | every branch without a `/` in its name |
+| `**` | every branch |
+
+When several rules match a branch, only the **most specific** one applies (an exact name beats wildcards; among wildcards the one with more literal characters wins): rules do not add up. A repository can have up to 100 rules, one per pattern.
+
+Each rule sets:
+
+| Setting | What it does |
+| --- | --- |
+| **Who can push directly** | The minimum role to push to matching branches: `write`, `maintain`, `admin`, or **nobody**, which means changes only land by merging a merge or pull request. |
+| **Who can merge** | The minimum role to merge merge and pull requests into matching branches (default `write`). |
+| **Allow force pushes** | Off: history of the branch cannot be rewritten. |
+| **Allow deletion** | Off: the branch cannot be deleted. |
+| **Required approvals** | 0 to 10 approvals from people with write access or more, other than the author, before a merge or pull request can be merged. |
+| **Dismiss stale approvals** | New commits to the merge or pull request withdraw the approvals given before. |
+| **Required status checks** | Up to 20 [commit status](/guides/commit-statuses) contexts, such as `ci/build`, whose current status on the head commit must be `success` before a merge or pull request can be merged. |
+
+The same rules apply wherever a branch changes: `git push` over HTTPS and SSH, edits and branch operations in the web app and API, and merging. A few rules hold for every repository, with or without protection rules:
+
+- Only branches and tags can be pushed. Names like `refs/pull/…`, which the server manages itself, cannot.
+- **Write** is the minimum role to push; **archived** repositories refuse every push.
+- **The default branch cannot be deleted** (change the default branch first).
+- Anyone with write access can **create tags**; moving or deleting a tag needs the maintain role.
+
+A refused push or API call tells you which rule stopped it.
+
+## Who can do what
+
+| | read | write | maintain | admin |
+| --- | :---: | :---: | :---: | :---: |
+| Browse, clone, fetch | ✓ | ✓ | ✓ | ✓ |
+| Fork, comment, review, open pull requests from a fork | ✓ | ✓ | ✓ | ✓ |
+| Push branches and tags, open and merge merge requests ¹ | | ✓ | ✓ | ✓ |
+| Close other people's merge and pull requests | | ✓ | ✓ | ✓ |
+| Settings, branch protection, edit others' merge and pull requests, move or delete tags | | | ✓ | ✓ |
+| See collaborators and pending invitations | | | ✓ | ✓ |
+| Invite, change roles, remove collaborators, share with groups, deploy keys | | | | ✓ |
+| Visibility, rename, archive, delete; transfer (owners only²) | | | | ✓ |
+
+¹ Subject to [branch protection](#branch-protection).
+² The user whose namespace it is, an admin of the owning group, or an instance administrator.
+
+Everybody who can see a repository can see its description, branches, files and history. Collaborators can always remove themselves, whatever their role.
+
+## Using the API
+
+Everything on this page is available over the HTTP API with a [personal access token](/admin/users-and-groups#api-tokens) (the `write` scope for changes) and to AI agents through [MCP](/guides/mcp). Repositories are addressed as `/api/repos/<namespace>/<repository>`:
+
+```sh
+# Create a repository in a group, with a README
+curl -X POST "$BASE_URL/api/repos" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "namespace": "platform", "name": "api", "visibility": "private", "initReadme": true }'
+
+# Invite someone, change a collaborator's role, share with a group
+curl -X POST "$BASE_URL/api/repos/platform/api/invitations" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "user": "dana", "role": "write" }'
+curl -X PUT "$BASE_URL/api/repos/platform/api/collaborators/users/<user id or username>" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "role": "maintain" }'
+curl -X PUT "$BASE_URL/api/repos/platform/api/collaborators/groups/design" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "role": "read" }'
+
+# Protect the default branch: changes only through merge requests, two approvals, the build must pass
+curl -X POST "$BASE_URL/api/repos/platform/api/protections" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "pattern": "main", "pushRole": "nobody", "mergeRole": "write", "requiredApprovals": 2, "requiredStatusChecks": ["ci/build"] }'
+```
+
+A repository you cannot read answers like one that does not exist (HTTP 404); a role that is too low answers 403, and a request without valid credentials 401. Lists (`GET /api/repos`, a namespace's repositories, forks) are paginated with `cursor` and `limit` and only ever contain repositories you can read.
+
+## Audit log
+
+The server records the changes described here in the [audit log](/admin/users-and-groups#audit-log) (**Administration → Audit log**, `GET /api/admin/audit`), with who did it, what it affected and from which address; passwords, tokens and repository contents are never recorded:
+
+| Action | When |
+| --- | --- |
+| `repo.create`, `repo.fork`, `repo.delete` | A repository was created, forked or deleted. |
+| `repo.update`, `repo.rename`, `repo.visibility`, `repo.transfer` | Settings, the name, the visibility or the owner changed (with the old and new values). |
+| `repo.archive`, `repo.unarchive` | A repository was archived or unarchived. |
+| `repo.invitation.create`, `repo.invitation.accept`, `repo.invitation.decline`, `repo.invitation.cancel` | An invitation was sent, accepted, declined or cancelled. |
+| `repo.collaborator.update`, `repo.collaborator.remove` | A collaborator's role changed, or a collaborator was removed (`self: true` when they left on their own). |
+| `repo.group_share.add`, `repo.group_share.update`, `repo.group_share.remove` | A repository was shared with a group, the role changed, or the share was removed. |
+| `repo.protection.create`, `repo.protection.update`, `repo.protection.delete` | A branch protection rule changed. |
+| `repo.branch.create`, `repo.branch.delete`, `repo.tag.create`, `repo.tag.delete` | A branch or tag was created or deleted in the web app, through the API or by an AI agent (the entry names the branch or tag and its commit). |
+| `repo.commit` | A commit was made in the web app, through the API or by an AI agent: the branch, the new commit and the one it was built on, how many files it changes and how (never the files or the message). |
+| `repo.status.create` | A [commit status](/guides/commit-statuses) was reported: the commit, the context and the state (never the description or the link). |
+| `repo.push.force`, `repo.ref.delete` | A push rewrote history (a branch that did not fast-forward, a moved tag) or deleted branches or tags: one entry per push, listing the refs. See [Git over HTTPS](/guides/git#pushes-that-rewrite-or-remove-history-are-audited). |
+
+Instance administrators have admin access to every repository for moderation and recovery; what they change shows up here like everyone else's changes.

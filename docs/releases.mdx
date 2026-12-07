@@ -1,0 +1,58 @@
+---
+title: "Release notes"
+description: "What changed in each git-mcp version, with upgrade notes."
+---
+
+Chart versions and application versions are listed together: the chart's `appVersion` is the application version it runs by default. Read the notes of every version between yours and the new one before you [upgrade](/upgrades).
+
+## 0.2.0
+
+Chart 0.2.0, application 0.2.0 (image `ghcr.io/ricsam/git-mcp:0.2.0`), released 7 December 2026. **Contains a database migration: back up before you upgrade.**
+
+- **Commit statuses.** CI/CD tools report the results of builds, tests and deployments on commits with `POST /api/repos/<namespace>/<repository>/statuses/<sha>` and a personal access token with the `write` scope; `GET …/commits/<ref>/status` gives a commit's combined status and `GET …/commits/<ref>/statuses` the statuses themselves. See [Commit statuses](/guides/commit-statuses).
+- **Required status checks.** A branch protection rule can list contexts (such as `ci/build`) that must succeed on the head commit of a merge or pull request before it can be merged.
+- The web app shows the checks on a commit's page, next to commits and branches in their lists, and in a checks panel on merge and pull requests. The lists of merge and pull requests in the API carry each head commit's combined status (`headStatus`) and can be filtered by `sourceBranch`.
+- AI agents read statuses with the MCP tool `get_commit_statuses`, report them with `set_commit_status`, and see the checks of a merge or pull request in `get_change`.
+- **Database migration** (`core:002-commit-statuses`): a new table for commit statuses and a new column of branch protection rules. It runs automatically when the new version starts and cannot be undone. [Back up](/operations#backups) before upgrading: **rolling back means restoring that backup** (statuses and rule changes made since are lost), never only running the previous image. See [Roll back](/upgrades#roll-back).
+- Chart 0.2.0 runs application 0.2.0 by default and changes nothing else.
+
+## 0.1.2
+
+Chart 0.1.3, application 0.1.2 (image `ghcr.io/ricsam/git-mcp:0.1.2`). **Security update: upgrade promptly.**
+
+- The image runs on Bun 1.4.5 instead of 1.4.4. Bun 1.4.5 updates its TLS library (BoringSSL), DNS resolver (c-ares), HTTP/1.1 parser (llhttp), HTTP/3 and SQLite (3.54) with security fixes. git-mcp uses them to serve HTTP, to reach your single sign-on provider and for its database.
+- Bun 1.4.5 validates custom root certificates more strictly. git-mcp uses Bun's bundled root certificates to reach the single sign-on provider, so a provider with a publicly trusted certificate is unaffected.
+- No other change and no database migration: rolling back to 0.1.1 needs no restore.
+- Chart 0.1.3 runs application 0.1.2 by default and changes nothing else.
+
+## 0.1.1
+
+Chart 0.1.2, application 0.1.1 (image `ghcr.io/ricsam/git-mcp:0.1.1`). **Security update: upgrade promptly.**
+
+- The image runs on Bun 1.4.4 instead of 1.4.2. Bun 1.4.4 fixes an out-of-bounds write in the brotli decoder that Bun uses to decompress responses to outgoing requests (CVE-2026-111497), and it no longer trusts compromised eMudhra (emSign) intermediate certificate authorities. git-mcp makes outgoing HTTPS requests to your single sign-on provider.
+- The image is built on the official Bun 1.4.4 Alpine image: Alpine 3.24 with git 2.54 (0.1.0: Alpine 3.22, git 2.49).
+- No other change and no database migration: rolling back to 0.1.0 needs no restore.
+- Chart 0.1.2 runs application 0.1.1 by default and changes nothing else. Upgrading from chart 0.1.0 also brings the chart 0.1.1 change below.
+
+## Chart 0.1.1
+
+Chart 0.1.1, application 0.1.0 (unchanged).
+
+- The first upgrade after an install no longer restarts the pod when nothing about it changed. Chart 0.1.0 generated the Secret's values twice when it was installed, so the pod's record of them never matched the Secret. **Upgrading from 0.1.0 restarts the pod once** (git-mcp is unavailable for a few seconds); later upgrades that change nothing about the pod do not restart it.
+- The chart README links to this manual, and the chart's home page is this manual.
+- No application change, no database migration: rolling back to chart 0.1.0 needs no restore.
+
+## 0.1.0
+
+Chart 0.1.0, application 0.1.0. First release.
+
+- Users and groups with namespaces; group roles read, write, maintain and admin; group administrators.
+- Private, internal and public repositories; collaborators, invitations and sharing with groups; forks; transfers.
+- Git over HTTPS (personal access tokens) and SSH (SSH keys and deploy keys), with branch protection enforced on push.
+- Merge requests from branches and pull requests from forks, with reviews, inline comments, approvals and four merge methods.
+- Code browsing, history, diffs, blame, search and archives in the web app.
+- An MCP server for AI agents, with OAuth sign-in and personal tokens.
+- Single sign-on with any OpenID Connect provider; the first account becomes the administrator.
+- An audit log of security-relevant events, including force pushes, deleted branches and what AI agents changed.
+- Limits on concurrent git operations, per server and per client, so one client or a flood of anonymous clones cannot take the server over.
+- Hidden and bidirectional Unicode control characters in file names, commit messages and code are shown, not obeyed.
