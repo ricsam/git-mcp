@@ -502,6 +502,9 @@ describe("merge and pull requests", () => {
     expect(result.data).toMatchObject({ changes: [{ number: 3, kind: "pull_request", author: "bob", sourceRepo: "bob/web" }], nextCursor: null });
     const none = await ok("list_changes", { repo: "acme/web", state: "all" }, { "GET /api/repos/acme/web/changes": { items: [], nextCursor: null } });
     expect(none.text).toContain("None.");
+    const recent = await ok("list_changes", { repo: "acme/web", state: "merged", sort: "updated", limit: 5 }, { "GET /api/repos/acme/web/changes": page });
+    expect(recent.calls[0]!.query).toEqual({ state: "merged", sort: "updated", limit: "5" });
+    expect(recent.text).toContain("Merged merge and pull requests in acme/web, the most recently updated first: 1.");
   });
 
   const routes = (extra: Record<string, Reply> = {}): Record<string, Reply> => ({

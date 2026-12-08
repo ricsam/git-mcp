@@ -5,6 +5,17 @@ description: "What changed in each git-mcp version, with upgrade notes."
 
 Chart versions and application versions are listed together: the chart's `appVersion` is the application version it runs by default. Read the notes of every version between yours and the new one before you [upgrade](/upgrades).
 
+## 0.3.0
+
+Application 0.3.0. **Not released yet**: there is no image of it, and no chart runs it (the chart is unchanged). **Contains a database migration: back up before you upgrade.**
+
+- **Merge and pull requests by last update.** `GET /api/repos/<namespace>/<repository>/changes?sort=updated` lists the most recently updated first; `sort=created`, the default, keeps the newest first, so existing callers see no difference. `updatedAt` moves forward with every change of state, draft, title, description, target branch or head commit and with every comment and review, and a merged change's `mergedAt` is never later than its `updatedAt`: an integration that polls `state=merged&sort=updated` can stop at the first change not updated since its previous poll instead of reading every merged change on every poll. See [Following changes from another tool](/guides/merge-requests#following-changes-from-another-tool).
+- **Specific merge and pull requests in one request.** `number=12,15,40` (1 to 100 numbers) narrows the list to those changes, with the same summaries the list returns; add `state=all`, as the list shows open ones only by default. One request refreshes the state of many changes instead of a `GET …/changes/<n>` each.
+- Threadline's git-mcp plugin uses both, with a personal access token with the `read` scope: it closes issues when the merge and pull requests that reference them are merged into the default branch, and shows the state of the changes linked from issues.
+- AI agents can ask the MCP tool `list_changes` for the most recently updated first (`sort`).
+- Fixed: when a request to edit a merge or pull request was refused part-way (for example a new title together with a target branch that does not exist), the parts saved before the refusal did not move `updatedAt`.
+- **Database migration** (`changes:002-list-by-update`): a new index of merge and pull requests by last update; no data changes. It runs automatically when the new version starts and cannot be undone. [Back up](/operations#backups) before upgrading: **rolling back means restoring that backup** (everything changed since is lost), never only running the previous image. See [Roll back](/upgrades#roll-back).
+
 ## 0.2.0
 
 Chart 0.2.0, application 0.2.0 (image `ghcr.io/ricsam/git-mcp:0.2.0`), released 7 December 2026. **Contains a database migration: back up before you upgrade.**

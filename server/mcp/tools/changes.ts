@@ -64,7 +64,7 @@ export const changeTools = [
     name: "list_changes",
     title: "List merge and pull requests",
     description:
-      "List a repository's merge requests (opened from a branch of the repository by people who can push to it) and pull requests (opened from a fork by anyone who can read it), newest first. By default only open ones; state closed, merged or all shows others. Filter by kind, author (handle), source branch (sourceBranch, the exact name: finds the change of a branch) or text in the title and description. Each line shows number, state, title, author, source → target branch, comment count and the head commit's checks. Use get_change for one in full." +
+      "List a repository's merge requests (opened from a branch of the repository by people who can push to it) and pull requests (opened from a fork by anyone who can read it), newest first (sort updated: the most recently updated first). By default only open ones; state closed, merged or all shows others. Filter by kind, author (handle), source branch (sourceBranch, the exact name: finds the change of a branch) or text in the title and description. Each line shows number, state, title, author, source → target branch, comment count and the head commit's checks. Use get_change for one in full." +
       UNTRUSTED_DESCRIPTION,
     write: false,
     annotations: READ_ONLY,
@@ -75,16 +75,17 @@ export const changeTools = [
       author: line(100).optional().describe("Only changes opened by this user (handle)."),
       sourceBranch: line(250).optional().describe("Only changes from this source branch (its exact name), of the repository or of a fork."),
       query: line(200).optional().describe("Text to look for in titles and descriptions."),
+      sort: z.enum(["created", "updated"]).optional().describe("Order (default created: the newest first); updated lists the most recently updated first."),
       limit: limitField(),
       cursor: cursorField,
     },
     async run(input, ctx) {
       const address = parseRepo(input.repo, ctx.baseUrl);
       const state = input.state ?? "open";
-      const page = await ctx.rest.json<Page<ChangeRequestSummary>>("GET", `${address.api}/changes`, { query: { kind: input.kind, state, author: input.author, sourceBranch: input.sourceBranch, q: input.query, cursor: input.cursor, limit: input.limit } });
+      const page = await ctx.rest.json<Page<ChangeRequestSummary>>("GET", `${address.api}/changes`, { query: { kind: input.kind, state, author: input.author, sourceBranch: input.sourceBranch, q: input.query, sort: input.sort, cursor: input.cursor, limit: input.limit } });
       const noun = input.kind ? `${kindName(input.kind)}s` : "merge and pull requests";
       const what = state === "all" ? `All ${noun}` : `${state[0]!.toUpperCase()}${state.slice(1)} ${noun}`;
-      const header = `${what} in ${address.fullName}${input.author ? ` by @${input.author}` : ""}${input.sourceBranch ? ` from the branch ${oneLine(input.sourceBranch, 120)}` : ""}${input.query ? ` matching "${oneLine(input.query, 80)}"` : ""}: ${page.items.length}${page.nextCursor ? " on this page" : ""}.`;
+      const header = `${what} in ${address.fullName}${input.author ? ` by @${input.author}` : ""}${input.sourceBranch ? ` from the branch ${oneLine(input.sourceBranch, 120)}` : ""}${input.query ? ` matching "${oneLine(input.query, 80)}"` : ""}${input.sort === "updated" ? ", the most recently updated first" : ""}: ${page.items.length}${page.nextCursor ? " on this page" : ""}.`;
       const text = page.items.length ? [header, "", untrusted(page.items.map(changeLine).join("\n")), "", pageFooter(page.nextCursor, "changes"), "get_change shows one in full (description, reviews, comments, mergeability); get_change_diff its patch."] : [`${header} None.`];
       return {
         text: text.join("\n"),
