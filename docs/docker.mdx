@@ -19,7 +19,7 @@ docker run -d --name git-mcp --restart unless-stopped \
   -e SETUP_TOKEN="$(openssl rand -hex 20)" \
   -e TRUST_PROXY=true \
   -e SSH_PUBLIC_HOST=git.example.com -e SSH_PUBLIC_PORT=2222 \
-  ghcr.io/ricsam/git-mcp:0.2.0
+  ghcr.io/ricsam/git-mcp:0.3.0
 ```
 
 - Put a reverse proxy with TLS in front of port 3000 and follow the [proxy requirements](/installation#tls-proxies-and-client-addresses). For a quick local try, use `-e BASE_URL=http://localhost:3000` and open that address.
@@ -33,7 +33,7 @@ docker run -d --name git-mcp --restart unless-stopped \
 ```yaml compose.yaml
 services:
   git-mcp:
-    image: ghcr.io/ricsam/git-mcp:0.2.0
+    image: ghcr.io/ricsam/git-mcp:0.3.0
     restart: unless-stopped
     ports: ["3000:3000", "2222:2222"]
     volumes: ["git-mcp-data:/data"]

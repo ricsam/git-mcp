@@ -10,7 +10,7 @@ The examples assume the release `git-mcp` in the namespace `git-mcp`.
 ```sh
 kubectl -n git-mcp get pods,pvc
 kubectl -n git-mcp logs deployment/git-mcp
-curl https://git.example.com/readyz      # {"ok":true,"version":"0.2.0"}
+curl https://git.example.com/readyz      # {"ok":true,"version":"0.3.0"}
 ```
 
 - `/healthz` answers while the process runs (liveness probe); `/readyz` also checks the database (readiness probe).
@@ -132,7 +132,7 @@ Create the Secret with the saved encryption key first, then install the chart po
 kubectl create namespace git-mcp
 kubectl -n git-mcp create secret generic git-mcp-keys \
   --from-literal=SETTINGS_ENCRYPTION_KEY="$(cat git-mcp-encryption-key.txt)"
-helm install git-mcp git-mcp/git-mcp --version 0.2.0 --namespace git-mcp \
+helm install git-mcp git-mcp/git-mcp --version 0.3.0 --namespace git-mcp \
   -f values.yaml --set secrets.existingSecret=git-mcp-keys
 ```
 
@@ -151,7 +151,7 @@ Repositories keep their full history, so the volume only grows as people push. D
 If the StorageClass allows volume expansion, raise `persistence.size` and upgrade. Most CSI drivers resize the filesystem while the server keeps running:
 
 ```sh
-helm upgrade git-mcp git-mcp/git-mcp --version 0.2.0 --namespace git-mcp -f values.yaml --set persistence.size=200Gi
+helm upgrade git-mcp git-mcp/git-mcp --version 0.3.0 --namespace git-mcp -f values.yaml --set persistence.size=200Gi
 kubectl -n git-mcp get pvc git-mcp                     # CAPACITY shows the new size
 ```
 

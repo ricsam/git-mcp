@@ -69,10 +69,10 @@ The image tag defaults to the chart's app version, so pinning the chart version 
 ## Install
 
 ```sh
-helm install git-mcp git-mcp/git-mcp --version 0.2.0 \
+helm install git-mcp git-mcp/git-mcp --version 0.3.0 \
   --namespace git-mcp --create-namespace -f values.yaml
 kubectl -n git-mcp rollout status deployment/git-mcp
-curl https://git.example.com/readyz     # {"ok":true,"version":"0.2.0"}
+curl https://git.example.com/readyz     # {"ok":true,"version":"0.3.0"}
 ```
 
 The examples on these pages assume a release named `git-mcp` in the namespace `git-mcp`. Most resources take the release's name (`git-mcp` here; with another release name, `<release>-git-mcp`); the SSH Service adds `-ssh`.
