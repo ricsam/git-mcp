@@ -5,7 +5,7 @@ import type { ChangeKind, ChangeRequest, DiffResult, Page } from "../../shared/t
 import { atLeast } from "../../shared/roles";
 import { assertRepoLevel } from "../access";
 import { audit } from "../auth/audit";
-import type { DB } from "../db";
+import type { DB, Migration } from "../db";
 import { commitsBetween, cleanPath, diff, mergeBase, repoGit } from "../git/read";
 import { fetchFromRepo } from "../git/write";
 import { type App, fail, jsonBody } from "../http";
@@ -35,6 +35,22 @@ import { refreshChange, refreshHead } from "./sync";
 
 const MAX_TITLE = 255;
 const MAX_TEXT = 65_536;
+/** Numbers per `GET …/changes?number=` (the changes linked from somewhere, refreshed in one request). */
+export const MAX_LIST_NUMBERS = 100;
+
+/** The list's migrations (append-only: they follow the module's first one, see index.ts). */
+export const listMigrations: Migration[] = [
+  {
+    name: "changes:002-list-by-update",
+    up(db) {
+      db.exec(`
+        -- GET …/changes?sort=updated: a repository's changes, the most recently updated first (ties: the highest number
+        -- first), read in index order whatever the state and kind filters, so no page sorts the whole repository.
+        CREATE INDEX change_requests_updated ON change_requests(repo_id, updated_at, number);
+      `);
+    },
+  },
+];
 
 const title = z.string().trim().min(1, "The title cannot be empty").max(MAX_TITLE, `The title cannot be longer than ${MAX_TITLE} characters`);
 const text = z.string().max(MAX_TEXT, `Text cannot be longer than ${MAX_TEXT} characters`);
@@ -67,9 +83,28 @@ const listSchema = z.object({
     .max(300)
     .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), "sourceBranch cannot contain control characters")
     .optional(),
+  /** created: the newest (highest number) first; updated: the most recently updated first, ties by number. */
+  sort: z.enum(["created", "updated"]).default("created"),
   cursor: z.string().max(300).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30),
 });
+
+/**
+ * `number=12,15,40`: only the changes with these numbers. 1 to MAX_LIST_NUMBERS positive numbers separated by commas
+ * (the parameter may also be repeated; spaces around a number are ignored, duplicates count once); anything else, an
+ * empty list or item included, is a 400. undefined when the parameter is absent.
+ */
+function parseNumbers(values: string[] | undefined): number[] | undefined {
+  if (values === undefined) return undefined;
+  const raw = values.join(",");
+  // 20 characters a number leave room for 16 digits, a comma and spaces; anything longer is refused before splitting.
+  const items = raw.length <= MAX_LIST_NUMBERS * 20 ? raw.split(",").map((item) => item.trim()) : [];
+  if (!items.length || items.length > MAX_LIST_NUMBERS || items.includes(""))
+    throw fail.invalid(`number must list 1 to ${MAX_LIST_NUMBERS} merge or pull request numbers, separated by commas`);
+  const bad = items.find((item) => !/^[0-9]+$/.test(item) || !Number.isSafeInteger(Number(item)) || Number(item) < 1);
+  if (bad !== undefined) throw fail.invalid(`Not a merge or pull request number: ${JSON.stringify(bad.slice(0, 40))}`);
+  return [...new Set(items.map(Number))];
+}
 
 /** "owner/name" (a leading or trailing slash is tolerated). */
 function parseFullName(value: string): { owner: string; name: string } | null {
@@ -113,6 +148,9 @@ export function registerChangeRoutes(app: App, svc: Changes) {
     const parsed = listSchema.safeParse(raw);
     if (!parsed.success) throw fail.invalid(z.prettifyError(parsed.error), parsed.error.issues);
     const q = parsed.data;
+    const numbers = parseNumbers(c.req.queries("number"));
+    let from = "change_requests c";
+    const fromParams: string[] = [];
     const where = ["c.repo_id = ?"];
     const params: (string | number)[] = [req.repo.id];
     if (q.state !== "all") {
@@ -139,17 +177,36 @@ export function registerChangeRoutes(app: App, svc: Changes) {
       params.push(like, like);
       if (number) params.push(Number(number[1]));
     }
+    if (numbers) {
+      // At most 100 rows qualify: start from the numbers (CROSS JOIN keeps them the outer loop), so that SQLite looks
+      // each up in the unique (repo_id, number) index and sorts the few it finds, whatever the other filters and the
+      // sort, instead of walking a whole repository in index order. The numbers are distinct (parseNumbers).
+      from = "json_each(?) AS picked CROSS JOIN change_requests c";
+      fromParams.push(JSON.stringify(numbers));
+      where.push("c.number = picked.value");
+    }
+    // Keyset pages. A cursor belongs to its sort (400 with the other): created ones are { n }, as before sorts
+    // existed; updated ones { s: "updated", u: updated_at, n }.
+    let order = "c.number DESC";
     const cursor = decodeCursor(q.cursor);
-    if (cursor) {
-      if (!Number.isSafeInteger(cursor.n)) throw fail.invalid("Invalid cursor");
+    if (q.sort === "updated") {
+      order = "c.updated_at DESC, c.number DESC";
+      if (cursor) {
+        if (cursor.s !== "updated" || typeof cursor.u !== "string" || !Number.isSafeInteger(cursor.n)) throw fail.invalid("Invalid cursor");
+        where.push("(c.updated_at, c.number) < (?, ?)");
+        params.push(cursor.u, cursor.n as number);
+      }
+    } else if (cursor) {
+      if (cursor.s !== undefined || !Number.isSafeInteger(cursor.n)) throw fail.invalid("Invalid cursor");
       where.push("c.number < ?");
       params.push(cursor.n as number);
     }
-    const rows = db.query(`SELECT c.* FROM change_requests c WHERE ${where.join(" AND ")} ORDER BY c.number DESC LIMIT ?`).all(...params, q.limit + 1) as ChangeRow[];
+    const rows = db.query(`SELECT c.* FROM ${from} WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT ?`).all(...fromParams, ...params, q.limit + 1) as ChangeRow[];
     const page = rows.slice(0, q.limit);
+    const last = page[page.length - 1];
     const result: Page<ReturnType<typeof summarize>[number]> = {
       items: summarize(db, req.p, req.repo, page),
-      nextCursor: rows.length > q.limit ? encodeCursor({ n: page[page.length - 1]!.number }) : null,
+      nextCursor: rows.length > q.limit && last ? encodeCursor(q.sort === "updated" ? { s: "updated", u: last.updated_at, n: last.number } : { n: last.number }) : null,
     };
     return c.json(result);
   });
@@ -288,11 +345,13 @@ export function registerChangeRoutes(app: App, svc: Changes) {
       if (change.state === "closed" && (body.targetBranch !== undefined || body.draft !== undefined)) throw fail.conflict(`This ${name} is closed; reopen it to change its target branch or draft state`);
       const tr = repoGit(ctx.repos, req.repo.id);
 
+      // Every write moves updated_at with it, so that whatever this request leaves behind (also when a later step is
+      // refused) is newer than before: listing with sort=updated relies on it.
       if (body.title !== undefined && body.title !== change.title) {
-        db.query("UPDATE change_requests SET title = ? WHERE id = ?").run(body.title, change.id);
+        db.query("UPDATE change_requests SET title = ?, updated_at = ? WHERE id = ?").run(body.title, stamp(), change.id);
         addEvent(db, change.id, user.id, "title_changed", { from: change.title, to: body.title });
       }
-      if (body.body !== undefined && body.body !== change.body) db.query("UPDATE change_requests SET body = ? WHERE id = ?").run(body.body, change.id);
+      if (body.body !== undefined && body.body !== change.body) db.query("UPDATE change_requests SET body = ?, updated_at = ? WHERE id = ?").run(body.body, stamp(), change.id);
 
       if (body.targetBranch !== undefined && body.targetBranch !== change.target_branch) {
         const problem = refNameProblem(body.targetBranch);
@@ -304,23 +363,24 @@ export function registerChangeRoutes(app: App, svc: Changes) {
         if (duplicate) throw duplicateError(duplicate);
         const base = await mergeBase(tr, tip, change.head_sha);
         if (!base) throw fail.invalid("The branches have no common history");
-        db.query("UPDATE change_requests SET target_branch = ?, base_sha = ? WHERE id = ?").run(body.targetBranch, base, change.id);
+        db.query("UPDATE change_requests SET target_branch = ?, base_sha = ?, updated_at = ? WHERE id = ?").run(body.targetBranch, base, stamp(), change.id);
         addEvent(db, change.id, user.id, "target_changed", { from: change.target_branch, to: body.targetBranch });
       }
 
       if (body.draft !== undefined && body.draft !== !!change.draft) {
-        db.query("UPDATE change_requests SET draft = ? WHERE id = ?").run(body.draft ? 1 : 0, change.id);
+        db.query("UPDATE change_requests SET draft = ?, updated_at = ? WHERE id = ?").run(body.draft ? 1 : 0, stamp(), change.id);
         addEvent(db, change.id, user.id, body.draft ? "draft" : "ready");
       }
 
       if (body.state !== undefined && body.state !== change.state) {
         if (body.state === "closed") {
-          db.query("UPDATE change_requests SET state = 'closed', closed_by = ?, closed_at = ? WHERE id = ?").run(user.id, stamp(), change.id);
+          const at = stamp();
+          db.query("UPDATE change_requests SET state = 'closed', closed_by = ?, closed_at = ?, updated_at = ? WHERE id = ?").run(user.id, at, at, change.id);
           addEvent(db, change.id, user.id, "closed");
         } else {
           const duplicate = change.source_repo_id ? openDuplicate(db, change.repo_id, change.source_repo_id, change.source_branch, getChange(db, change.id)!.target_branch, change.id) : null;
           if (duplicate) throw duplicateError(duplicate);
-          db.query("UPDATE change_requests SET state = 'open', closed_by = NULL, closed_at = NULL WHERE id = ?").run(change.id);
+          db.query("UPDATE change_requests SET state = 'open', closed_by = NULL, closed_at = NULL, updated_at = ? WHERE id = ?").run(stamp(), change.id);
           addEvent(db, change.id, user.id, "reopened");
           // The source branch may have moved while the change was closed.
           await refreshHead(svc, getChange(db, change.id)!, user.id);

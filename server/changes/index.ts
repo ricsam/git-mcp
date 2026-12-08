@@ -3,7 +3,7 @@ import { registerConversationRoutes } from "./conversation";
 import { KeyedMutex } from "./core";
 import { registerMergeRoute } from "./merge";
 import { mergeabilityMigrations, pruneMergeability } from "./mergeability";
-import { registerChangeRoutes } from "./routes";
+import { listMigrations, registerChangeRoutes } from "./routes";
 import { registerSync } from "./sync";
 
 /**
@@ -17,7 +17,8 @@ import { registerSync } from "./sync";
  */
 export const changesModule: ServerModule = {
   name: "changes",
-  migrations: mergeabilityMigrations,
+  // Released migrations are append-only: changes:001 (the mergeability cache), then changes:002 (the list by update).
+  migrations: [...mergeabilityMigrations, ...listMigrations],
   register(app, ctx) {
     const svc = { ctx, lock: new KeyedMutex() };
     registerChangeRoutes(app, svc);

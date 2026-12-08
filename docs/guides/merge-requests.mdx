@@ -200,7 +200,7 @@ Everything above is available over the HTTP API, with a [personal access token](
 
 | Request | What |
 | --- | --- |
-| `GET …/changes?kind=&state=open\|closed\|merged\|all&author=&q=&sourceBranch=&cursor=&limit=` | The changes, newest first, paginated. `kind` is `merge_request` or `pull_request`; `author` a username; `q` searches titles and descriptions (`q=12` also finds number 12); `sourceBranch` finds the changes of exactly that branch. Each has `headStatus`, the [combined status](/guides/commit-statuses) of its head commit. |
+| `GET …/changes?kind=&state=open\|closed\|merged\|all&author=&q=&sourceBranch=&number=&sort=created\|updated&cursor=&limit=` | The changes, newest first, paginated (`limit` up to 100, default 30). `kind` is `merge_request` or `pull_request`; `author` a username; `q` searches titles and descriptions (`q=12` also finds number 12); `sourceBranch` finds the changes of exactly that branch. From git-mcp 0.3.0: `sort=updated` lists the most recently updated first, and `number=12,15,40` just those changes (up to 100; add `state=all`, as the list shows open ones only by default). Each has `headStatus`, the [combined status](/guides/commit-statuses) of its head commit. |
 | `POST …/changes` | Open one (see above). |
 | `GET …/changes/<n>` | One change: state, heads, `headStatus`, `mergeability`, `reviewers`, `permissions`, `protection` (with `requiredStatusChecks`) and the head ref. |
 | `PATCH …/changes/<n>` | `title`, `body`, `targetBranch`, `draft`, and `state` (`open` or `closed`). |
@@ -218,6 +218,20 @@ curl -X POST "$BASE_URL/api/repos/acme/website/changes/12/merge" -H "Authorizati
 ```
 
 A merge that is blocked answers **412** with `error.details.blockers`, the reasons in plain language; a head or target that moved answers **409**.
+
+### Following changes from another tool
+
+From git-mcp 0.3.0, a tool that keeps track of merge and pull requests (an issue tracker that closes issues when the changes that mention them are merged, a dashboard) needs neither a request per change nor a read of the whole list, and a `read` token is enough:
+
+- **What was merged since it last looked**: list `state=merged&sort=updated` and stop at the first change whose `updatedAt` is not newer than the newest `updatedAt` it saw the time before. Every change of state, draft, title, description, target branch or head, and every comment and review, moves `updatedAt` forward, and a merged change's `mergedAt` is never later than its `updatedAt`, so nothing merged since comes after that point.
+- **The current state of changes it already knows**: ask for them by number, up to 100 at once, with `state=all`. Numbers that do not exist are left out.
+
+```sh
+curl "$BASE_URL/api/repos/acme/website/changes?state=merged&sort=updated&limit=100" -H "Authorization: Bearer $TOKEN"
+curl "$BASE_URL/api/repos/acme/website/changes?number=12,15,40&state=all" -H "Authorization: Bearer $TOKEN"
+```
+
+Pages continue with `cursor=<nextCursor>` and the same parameters; a cursor of one `sort` is refused (400) with the other.
 
 ## Audit log
 

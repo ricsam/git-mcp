@@ -15,6 +15,11 @@ export type ChangeState = "open" | "closed" | "merged";
 /** merge: merge commit; squash: one new commit; fast_forward: move the target (only when possible); rebase: replay commits linearly. */
 export type MergeMethod = "merge" | "squash" | "fast_forward" | "rebase";
 
+/**
+ * An entry of GET /api/repos/:owner/:repo/changes: `state` (default open), `kind`, `author`, `q`, `sourceBranch` and
+ * `number` (`12,15,40`: 1 to 100 numbers) filter the list; `sort` is created (the default: the newest first) or
+ * updated (the most recently updated first). See internal-docs/api.md.
+ */
 export interface ChangeRequestSummary {
   id: string;
   number: number;
@@ -39,6 +44,10 @@ export interface ChangeRequestSummary {
    */
   headStatus: CombinedStatusState;
   createdAt: Timestamp;
+  /**
+   * Moves forward whenever the change does (state, draft flag, title, description, target branch, head, comments,
+   * reviews); never earlier than mergedAt or closedAt. The list's sort=updated orders by it.
+   */
   updatedAt: Timestamp;
   mergedAt: Timestamp | null;
   closedAt: Timestamp | null;
