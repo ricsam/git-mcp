@@ -8,7 +8,7 @@ Public Helm repository: **https://git-mcp-charts.r5d.app** (landing page: `/inde
 helm repo add git-mcp https://git-mcp-charts.r5d.app
 helm repo update
 helm search repo git-mcp --versions
-helm install git-mcp git-mcp/git-mcp --version 0.2.0 --namespace git-mcp --create-namespace -f values.yaml
+helm install git-mcp git-mcp/git-mcp --version 0.3.0 --namespace git-mcp --create-namespace -f values.yaml
 ```
 
 ## Publishing
@@ -35,5 +35,6 @@ Check anonymous access to `index.yaml`, `helm repo update`, `helm pull git-mcp/g
 | 0.1.2 | 0.1.1 | 2026-11-19 | Security update: runs application 0.1.1 (Bun 1.4.4: CVE-2026-111497 in the bundled brotli decoder, distrusted eMudhra intermediate CAs) by default. No template change. |
 | 0.1.3 | 0.1.2 | 2026-11-23 | Security update: runs application 0.1.2 (Bun 1.4.5: BoringSSL, c-ares, llhttp, HTTP/3 and SQLite 3.54 updates) by default. No template change. |
 | 0.2.0 | 0.2.0 | 2026-12-07 | Runs application 0.2.0 (commit statuses, required status checks) by default, which migrates the database (`core:002-commit-statuses`): back up before upgrading, a rollback is a restore. No template change. |
+| 0.3.0 | 0.3.0 | 2026-12-08 | Runs application 0.3.0 (list options `sort=updated` and `number=` for integrations such as Threadline's git-mcp plugin) by default, which migrates the database (`changes:002-list-by-update`, an index): back up before upgrading, a rollback is a restore. No template change. |
 
 Keep the public [release notes](../docs/releases.mdx) in step with this table.

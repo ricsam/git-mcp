@@ -2,8 +2,8 @@ apiVersion: v2
 name: git-mcp
 description: Self-hosted Git service with RBAC, merge and pull requests, git over HTTPS and SSH, and an MCP server for AI agents
 type: application
-version: 0.2.0
-appVersion: "0.2.0"
+version: 0.3.0
+appVersion: "0.3.0"
 home: https://git-mcp.mintlify.site
 sources:
   - https://github.com/ricsam/git-mcp

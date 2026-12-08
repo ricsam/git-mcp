@@ -6,7 +6,7 @@ Self-hosted Git service with role-based access control: users and groups with na
 
 ```sh
 helm repo add git-mcp https://git-mcp-charts.r5d.app
-helm install git-mcp git-mcp/git-mcp --version 0.2.0 --namespace git-mcp --create-namespace \
+helm install git-mcp git-mcp/git-mcp --version 0.3.0 --namespace git-mcp --create-namespace \
   --set baseUrl=https://git.example.com \
   --set persistence.storageClass=<class> \
   --set ingress.enabled=true --set 'ingress.hosts[0].host=git.example.com'
